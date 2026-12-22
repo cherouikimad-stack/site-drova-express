@@ -1,0 +1,6 @@
+{
+  "name": "DROVA Express",
+  "description": "The official corporate website of DROVA Express - Algerian logistics, express parcel delivery, and COD services for e-commerce merchants. Nothing is far away.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
