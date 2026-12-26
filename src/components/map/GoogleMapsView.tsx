@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   AgencyMarker,
   AgencyStatus,
@@ -7,7 +7,7 @@ import {
 } from '../../config/agencies.ts';
 import { useSiteContent } from '../../context/SiteContentContext.tsx';
 import { useLanguage } from '../../i18n/LanguageContext.tsx';
-import { MapPin, ExternalLink, CheckCircle, Navigation, Clock, XCircle, Phone } from 'lucide-react';
+import { ExternalLink, CheckCircle, Navigation, Clock, XCircle, Phone, MapPin } from 'lucide-react';
 
 // Re-export default list for backwards compatibility
 export const DROVA_AGENCIES: AgencyMarker[] = DEFAULT_DROVA_AGENCIES;
@@ -17,13 +17,13 @@ interface GoogleMapsViewProps {
 }
 
 export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }) => {
-  const { language } = useLanguage();
+  const { language, isRtl } = useLanguage();
   const { agencies, settings } = useSiteContent();
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const apiKey: string = (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY || '';
   const [, setIsMapLoaded] = useState(false);
   const [selectedAgency, setSelectedAgency] = useState<AgencyMarker | null>(agencies[0] || null);
-  const [filterWilaya] = useState<string>('ALL');
+  const [filterWilaya, setFilterWilaya] = useState<string>('ALL');
 
   // Keep selected agency synced when live agencies update
   useEffect(() => {
@@ -36,7 +36,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
     }
   }, [agencies, selectedAgency]);
 
-  // Load Google Maps script only when configured via build-time environment variable
+  // Load Google Maps JS API only when configured via build-time environment variable
   useEffect(() => {
     if (!apiKey) return;
 
@@ -71,24 +71,8 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
         center: { lat: 35.5, lng: 2.5 },
         zoom: 6,
         mapTypeId: 'roadmap',
-        styles: [
-          { elementType: 'geometry', stylers: [{ color: '#242f3e' }] },
-          { elementType: 'labels.text.stroke', stylers: [{ color: '#242f3e' }] },
-          { elementType: 'labels.text.fill', stylers: [{ color: '#746855' }] },
-          {
-            featureType: 'road',
-            elementType: 'geometry',
-            stylers: [{ color: '#38414e' }],
-          },
-          {
-            featureType: 'water',
-            elementType: 'geometry',
-            stylers: [{ color: '#17263c' }],
-          },
-        ],
       });
 
-      // Add live DROVA markers safely (DOM construction avoids HTML injection)
       agencies.forEach((agency) => {
         const markerColor =
           agency.status === 'OPEN'
@@ -175,10 +159,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
           container.appendChild(linkEl);
         }
 
-        const infoWindow = new google.maps.InfoWindow({
-          content: container,
-        });
-
+        const infoWindow = new google.maps.InfoWindow({ content: container });
         marker.addListener('click', () => {
           infoWindow.open(map, marker);
           setSelectedAgency(agency);
@@ -192,13 +173,33 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
     }
   };
 
-  const filteredAgencies =
-    filterWilaya === 'ALL'
-      ? agencies
-      : agencies.filter((a) => a.wilayaCode === filterWilaya);
+  const wilayaOptions = useMemo(() => {
+    const map = new Map<string, { code: string; nameAr: string; nameFr: string }>();
+    for (const a of agencies) {
+      if (!map.has(a.wilayaCode)) {
+        map.set(a.wilayaCode, { code: a.wilayaCode, nameAr: a.wilayaAr, nameFr: a.wilayaFr });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code));
+  }, [agencies]);
 
-  const openCount = agencies.filter((a) => a.status === 'OPEN').length;
-  const selectedSafeUrl = sanitizeHttpUrl(selectedAgency?.mapsUrl);
+  const filteredAgencies = useMemo(
+    () => (filterWilaya === 'ALL' ? agencies : agencies.filter((a) => a.wilayaCode === filterWilaya)),
+    [agencies, filterWilaya]
+  );
+
+  const openCount = useMemo(() => agencies.filter((a) => a.status === 'OPEN').length, [agencies]);
+  const selectedSafeUrl =
+    sanitizeHttpUrl(selectedAgency?.mapsUrl) ||
+    (selectedAgency
+      ? `https://www.google.com/maps?q=${encodeURIComponent(`${selectedAgency.lat},${selectedAgency.lng}`)}`
+      : undefined);
+
+  const embedMapUrl = selectedAgency
+    ? `https://maps.google.com/maps?q=${encodeURIComponent(
+        `${selectedAgency.lat},${selectedAgency.lng}`
+      )}&hl=${language === 'ar' ? 'ar' : 'fr'}&z=13&output=embed`
+    : `https://maps.google.com/maps?q=Algeria&hl=${language === 'ar' ? 'ar' : 'fr'}&z=5&output=embed`;
 
   const renderStatusIcon = (status: AgencyStatus) => {
     if (status === 'COMING_SOON') {
@@ -233,17 +234,34 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-[#FF0000] animate-pulse" />
             <h4 className="text-sm font-bold text-neutral-900 dark:text-white uppercase tracking-wider">
-              {language === 'ar' ? 'شبكة مكاتب ومراكز DROVA Express' : 'DROVA Live Hubs Directory'}
+              {language === 'ar' ? 'خريطة مكاتب ومراكز DROVA Express' : 'DROVA Live Hubs Map'}
             </h4>
           </div>
           <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
             {language === 'ar'
-              ? 'اختر أي مكتب للاطلاع على العنوان ورقم الهاتف والموقع المباشر على الخريطة.'
-              : "Sélectionnez une agence pour afficher l'adresse, le téléphone et l'itinéraire Google Maps."}
+              ? 'اختر أي مكتب لعرض موقعه الحقيقي مباشرة على الخريطة وفتح المسار.'
+              : "Sélectionnez une agence pour afficher sa position réelle sur la carte."}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-mono text-neutral-600 dark:text-neutral-300">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-neutral-600 dark:text-neutral-300">
+          <select
+            value={filterWilaya}
+            onChange={(e) => {
+              const next = e.target.value;
+              setFilterWilaya(next);
+              const firstMatch = next === 'ALL' ? agencies[0] : agencies.find((a) => a.wilayaCode === next);
+              if (firstMatch) setSelectedAgency(firstMatch);
+            }}
+            className="bg-white dark:bg-[#0C0C0C] border border-neutral-300 dark:border-white/15 rounded-lg px-2.5 py-1 text-xs font-sans font-semibold text-neutral-900 dark:text-white focus:outline-none focus:border-[#FF0000]"
+          >
+            <option value="ALL">{language === 'ar' ? 'كل الولايات' : 'Toutes les wilayas'}</option>
+            {wilayaOptions.map((w) => (
+              <option key={w.code} value={w.code}>
+                {w.code} - {language === 'ar' ? w.nameAr : w.nameFr}
+              </option>
+            ))}
+          </select>
           <span className="px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold">
             {openCount} {language === 'ar' ? 'مفتوح' : 'Ouverts'}
           </span>
@@ -254,87 +272,56 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
       </div>
 
       {/* Main Container */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[460px]">
-        {/* Map View / Selected Office Preview (7 cols) */}
-        <div className="lg:col-span-7 relative bg-neutral-900 min-h-[380px] flex items-center justify-center overflow-hidden">
+      <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[480px]">
+        {/* Interactive Map View (7 cols) */}
+        <div className="lg:col-span-7 relative bg-neutral-900 min-h-[380px] flex flex-col">
           {apiKey ? (
-            <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
+            <div ref={mapContainerRef} className="w-full h-full min-h-[380px]" />
           ) : (
-            <div className="absolute inset-0 bg-[#0B0F19] flex flex-col items-center justify-center p-6 text-center">
-              <div className="absolute inset-0 bg-grid-pattern opacity-30 pointer-events-none" />
+            <iframe
+              key={`${selectedAgency?.id || 'dz'}-${language}`}
+              title={
+                selectedAgency
+                  ? language === 'ar'
+                    ? selectedAgency.nameAr
+                    : selectedAgency.nameFr
+                  : 'DROVA Express Algeria Map'
+              }
+              src={embedMapUrl}
+              loading="lazy"
+              referrerPolicy="no-referrer-when-downgrade"
+              className="w-full flex-1 min-h-[360px] border-0"
+              allowFullScreen
+            />
+          )}
 
-              <div className="relative z-10 max-w-md mx-auto space-y-4">
-                <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FF0000]/10 border border-[#FF0000]/30 flex items-center justify-center text-[#FF0000] shadow-lg shadow-[#FF0000]/10">
-                  <MapPin className="w-7 h-7" />
+          {/* Bottom selected agency bar */}
+          {selectedAgency && (
+            <div className="p-3.5 bg-neutral-950/95 text-white border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <MapPin className="w-3.5 h-3.5 text-[#FF0000] shrink-0" />
+                  <span className="text-xs font-bold truncate">
+                    {language === 'ar' ? selectedAgency.nameAr : selectedAgency.nameFr}
+                  </span>
+                  {renderStatusIcon(selectedAgency.status)}
                 </div>
-
-                {selectedAgency ? (
-                  <>
-                    <div>
-                      <div className="flex items-center justify-center gap-2 mb-2">
-                        {renderStatusIcon(selectedAgency.status)}
-                        <span className="font-mono text-[11px] font-bold text-[#FF0000] bg-red-500/10 px-2 py-0.5 rounded">
-                          W.{selectedAgency.wilayaCode}
-                        </span>
-                      </div>
-                      <h5 className="text-lg font-bold text-white">
-                        {language === 'ar' ? selectedAgency.nameAr : selectedAgency.nameFr}
-                      </h5>
-                      <p className="text-xs text-neutral-300 mt-1">
-                        {language === 'ar' ? selectedAgency.wilayaAr : selectedAgency.wilayaFr}
-                      </p>
-                      {selectedAgency.address && (
-                        <p className="text-xs text-neutral-400 mt-2 leading-relaxed">
-                          {selectedAgency.address}
-                        </p>
-                      )}
-                      {selectedAgency.phone && (
-                        <p dir="ltr" className="text-xs font-mono text-white mt-2 inline-flex items-center gap-1.5">
-                          <Phone className="w-3.5 h-3.5 text-[#FF0000]" />
-                          <span>{selectedAgency.phone}</span>
-                        </p>
-                      )}
-                    </div>
-
-                    {selectedSafeUrl && (
-                      <div className="pt-2">
-                        <a
-                          href={selectedSafeUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-white bg-[#FF0000] hover:bg-[#e00000] rounded-lg shadow-md transition-all"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                          <span>
-                            {language === 'ar' ? 'فتح الموقع على خرائط Google' : 'Ouvrir sur Google Maps'}
-                          </span>
-                        </a>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div>
-                    <h5 className="text-base font-bold text-white">
-                      {language === 'ar' ? 'دليل مكاتب دروفا إكسبرس' : 'Réseau des agences DROVA Express'}
-                    </h5>
-                    <p className="text-xs text-neutral-400 mt-1.5 leading-relaxed">
-                      {language === 'ar'
-                        ? 'استعرض جميع المكاتب والمراكز النشطة في القائمة الجانبية لفتح الموقع الجغرافي مباشرة.'
-                        : 'Parcourez la liste ci-contre pour ouvrir la position exacte de chaque agence.'}
-                    </p>
-                  </div>
-                )}
-
-                <div className="pt-3 flex items-center justify-center gap-6 text-xs text-neutral-400 border-t border-white/10">
-                  <span>
-                    {openCount} {language === 'ar' ? 'مكتب نشط' : 'agences ouvertes'}
-                  </span>
-                  <span>·</span>
-                  <span>
-                    {settings.NUMBER_OF_WILAYAS || '36'} {language === 'ar' ? 'ولاية مغطاة' : 'wilayas couvertes'}
-                  </span>
+                <div className="text-[11px] text-neutral-400 mt-0.5 truncate">
+                  {language === 'ar' ? selectedAgency.wilayaAr : selectedAgency.wilayaFr}
+                  {selectedAgency.address ? ` · ${selectedAgency.address}` : ''}
                 </div>
               </div>
+              {selectedSafeUrl && (
+                <a
+                  href={selectedSafeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[11px] font-bold text-white bg-[#FF0000] hover:bg-[#e00000] rounded-lg transition-colors shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'فتح المسار على Google Maps' : 'Ouvrir dans Google Maps'}</span>
+                </a>
+              )}
             </div>
           )}
         </div>
@@ -344,11 +331,11 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
           <div className="p-3.5 bg-neutral-100 dark:bg-[#181818] border-b border-neutral-200 dark:border-white/10 flex items-center justify-between text-xs font-semibold text-neutral-700 dark:text-neutral-300">
             <span>{language === 'ar' ? 'مكاتب ومراكز DROVA Express' : 'Agences & Hubs DROVA Express'}</span>
             <span className="text-[#FF0000] font-mono">
-              {agencies.length} {language === 'ar' ? 'مكتب' : 'agences'}
+              {filteredAgencies.length} {language === 'ar' ? 'مكتب' : 'agences'}
             </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto max-h-[400px] p-2 space-y-2">
+          <div className="flex-1 overflow-y-auto max-h-[420px] p-2 space-y-2">
             {filteredAgencies.map((agency) => {
               const isSelected = selectedAgency?.id === agency.id;
               const safeUrl = sanitizeHttpUrl(agency.mapsUrl);
@@ -359,7 +346,9 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
                     setSelectedAgency(agency);
                     if (onSelectAgency) onSelectAgency(agency);
                   }}
-                  className={`p-3 rounded-xl border transition-all cursor-pointer text-left ${
+                  className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                    isRtl ? 'text-right' : 'text-left'
+                  } ${
                     isSelected
                       ? 'bg-neutral-50 dark:bg-[#1C1C1C] border-[#FF0000] shadow-sm'
                       : 'bg-white dark:bg-[#141414] hover:bg-neutral-50 dark:hover:bg-[#181818] border-neutral-200 dark:border-white/5'
@@ -412,7 +401,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
                       </a>
                     ) : (
                       <span className="text-[10px] text-neutral-400">
-                        {language === 'ar' ? 'الموقع قريباً' : 'Lien bientôt'}
+                        {language === 'ar' ? 'فتح بالإحداثيات' : 'Voir sur la carte'}
                       </span>
                     )}
                   </div>

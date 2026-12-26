@@ -56,11 +56,26 @@ export const BecomePartner: React.FC<BecomePartnerProps> = ({ onNavigate }) => {
     }
   };
 
+  const normalizeOptionalUrl = (raw?: string): string => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return '';
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return trimmed;
+    return `https://${trimmed}`;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setServerError(null);
 
-    const validation = validateMerchantApplication(formData);
+    const payload: MerchantFormInput = {
+      ...formData,
+      facebookUrl: normalizeOptionalUrl(formData.facebookUrl),
+      instagramUrl: normalizeOptionalUrl(formData.instagramUrl),
+      websiteUrl: normalizeOptionalUrl(formData.websiteUrl),
+      estimatedDailyParcels: Number(formData.estimatedDailyParcels),
+    };
+
+    const validation = validateMerchantApplication(payload);
     if (!validation.isValid) {
       setErrors(validation.errors);
       window.scrollTo({ top: 300, behavior: 'smooth' });
@@ -69,10 +84,7 @@ export const BecomePartner: React.FC<BecomePartnerProps> = ({ onNavigate }) => {
 
     setIsSubmitting(true);
     try {
-      const result = await postJsonWithRetry('/api/merchant-applications', {
-        ...formData,
-        estimatedDailyParcels: Number(formData.estimatedDailyParcels),
-      });
+      const result = await postJsonWithRetry('/api/merchant-applications', payload);
 
       if (!result.ok) {
         if (result.data?.errors) {
@@ -354,13 +366,19 @@ export const BecomePartner: React.FC<BecomePartnerProps> = ({ onNavigate }) => {
                       {t.partnerForm.facebook}
                     </label>
                     <input
-                      type="url"
+                      type="text"
+                      inputMode="url"
                       name="facebookUrl"
                       value={formData.facebookUrl}
                       onChange={handleChange}
                       placeholder="https://facebook.com/..."
-                      className="w-full bg-white dark:bg-[#0A0A0A] border border-neutral-300 dark:border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-neutral-900 dark:text-white placeholder-neutral-400 focus:outline-none focus:border-[#FF0000] shadow-2xs"
+                      className={`w-full bg-white dark:bg-[#0A0A0A] border rounded-xl px-3.5 py-2.5 text-xs text-neutral-900 dark:text-white placeholder-neutral-400 focus:outline-none shadow-2xs ${
+                        errors.facebookUrl ? 'border-red-500' : 'border-neutral-300 dark:border-white/15 focus:border-[#FF0000]'
+                      }`}
                     />
+                    {errors.facebookUrl && (
+                      <p className="text-[11px] text-red-500 mt-1">{errors.facebookUrl}</p>
+                    )}
                   </div>
 
                   <div>
@@ -368,13 +386,19 @@ export const BecomePartner: React.FC<BecomePartnerProps> = ({ onNavigate }) => {
                       {t.partnerForm.instagram}
                     </label>
                     <input
-                      type="url"
+                      type="text"
+                      inputMode="url"
                       name="instagramUrl"
                       value={formData.instagramUrl}
                       onChange={handleChange}
                       placeholder="https://instagram.com/..."
-                      className="w-full bg-white dark:bg-[#0A0A0A] border border-neutral-300 dark:border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-neutral-900 dark:text-white placeholder-neutral-400 focus:outline-none focus:border-[#FF0000] shadow-2xs"
+                      className={`w-full bg-white dark:bg-[#0A0A0A] border rounded-xl px-3.5 py-2.5 text-xs text-neutral-900 dark:text-white placeholder-neutral-400 focus:outline-none shadow-2xs ${
+                        errors.instagramUrl ? 'border-red-500' : 'border-neutral-300 dark:border-white/15 focus:border-[#FF0000]'
+                      }`}
                     />
+                    {errors.instagramUrl && (
+                      <p className="text-[11px] text-red-500 mt-1">{errors.instagramUrl}</p>
+                    )}
                   </div>
 
                   <div>
@@ -382,13 +406,19 @@ export const BecomePartner: React.FC<BecomePartnerProps> = ({ onNavigate }) => {
                       {t.partnerForm.website}
                     </label>
                     <input
-                      type="url"
+                      type="text"
+                      inputMode="url"
                       name="websiteUrl"
                       value={formData.websiteUrl}
                       onChange={handleChange}
                       placeholder="https://votre-boutique.dz"
-                      className="w-full bg-white dark:bg-[#0A0A0A] border border-neutral-300 dark:border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-neutral-900 dark:text-white placeholder-neutral-400 focus:outline-none focus:border-[#FF0000] shadow-2xs"
+                      className={`w-full bg-white dark:bg-[#0A0A0A] border rounded-xl px-3.5 py-2.5 text-xs text-neutral-900 dark:text-white placeholder-neutral-400 focus:outline-none shadow-2xs ${
+                        errors.websiteUrl ? 'border-red-500' : 'border-neutral-300 dark:border-white/15 focus:border-[#FF0000]'
+                      }`}
                     />
+                    {errors.websiteUrl && (
+                      <p className="text-[11px] text-red-500 mt-1">{errors.websiteUrl}</p>
+                    )}
                   </div>
                 </div>
 
