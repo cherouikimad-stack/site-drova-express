@@ -79,7 +79,9 @@ const ALLOWED_ADMIN_EMAIL = 'catalonaimad05@gmail.com';
 const isAllowedAdmin = (email: string | null | undefined): boolean => {
   return email?.trim().toLowerCase() === ALLOWED_ADMIN_EMAIL;
 };
-const [currentUser, setCurrentUser] = useState<User | null>(null);
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) => {
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
@@ -222,26 +224,45 @@ useEffect(() => {
 }, []);
 
         } catch {
-          setAuthToken(null);
+          if (active) setAuthToken(null);
         }
       } else {
         setAuthToken(null);
         clearSheetsAccessToken();
         setSheetsAccessToken(null);
       }
-      setAuthLoading(false);
+
+      if (active) setAuthLoading(false);
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   const handleSignIn = async () => {
     setAuthNotice(null);
+
     try {
       setAuthLoading(true);
       const { user, accessToken } = await googleSignInWithSheets();
+
+      if (!isAllowedAdmin(user.email)) {
+        await signOut(auth);
+        clearSheetsAccessToken();
+        setSheetsAccessToken(null);
+        setCurrentUser(null);
+        setAuthToken(null);
+        setAccessDenied(true);
+        setAuthNotice('هذا الحساب غير مصرح له بالدخول. استعمل حساب الإدارة المعتمد.');
+        return;
+      }
+
+      setAccessDenied(false);
       setSheetsAccessToken(accessToken);
       setCurrentUser(user);
+
       const idToken = await user.getIdToken();
       setAuthToken(idToken);
     } catch (err) {
@@ -253,11 +274,30 @@ useEffect(() => {
   };
 
   const handleConnectSheets = async () => {
-    const { user, accessToken } = await googleSignInWithSheets();
-    setSheetsAccessToken(accessToken);
-    setCurrentUser(user);
-    const idToken = await user.getIdToken();
-    setAuthToken(idToken);
+    try {
+      const { user, accessToken } = await googleSignInWithSheets();
+
+      if (!isAllowedAdmin(user.email)) {
+        await signOut(auth);
+        clearSheetsAccessToken();
+        setSheetsAccessToken(null);
+        setCurrentUser(null);
+        setAuthToken(null);
+        setAccessDenied(true);
+        setAuthNotice('هذا الحساب غير مصرح له بالدخول. استعمل حساب الإدارة المعتمد.');
+        return;
+      }
+
+      setAccessDenied(false);
+      setSheetsAccessToken(accessToken);
+      setCurrentUser(user);
+
+      const idToken = await user.getIdToken();
+      setAuthToken(idToken);
+    } catch (err) {
+      console.error('Google Sheets connection error:', err);
+      setAuthNotice('تعذر ربط Google Sheets. حاول مجدداً.');
+    }
   };
 
   const handleSheetsAuthExpired = () => {
