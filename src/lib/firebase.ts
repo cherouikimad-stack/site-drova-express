@@ -33,15 +33,12 @@ export function clearSheetsAccessToken(): void {
   cachedSheetsAccessToken = null;
 }
 
-export async function googleSignInWithSheets(): Promise<{ user: User; accessToken: string }> {
+export async function googleSignInWithSheets(): Promise<{ user: User; accessToken: string | null }> {
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, googleAuthProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    const accessToken = credential?.accessToken;
-    if (!accessToken) {
-      throw new Error('لم يتم الحصول على صلاحية الوصول إلى Google Sheets. يرجى إعادة المحاولة.');
-    }
+    const accessToken = credential?.accessToken ?? null;
     cachedSheetsAccessToken = accessToken;
     return { user: result.user, accessToken };
   } finally {
