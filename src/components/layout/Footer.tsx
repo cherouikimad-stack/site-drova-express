@@ -1,6 +1,8 @@
 import React from 'react';
 import { BrandLogo } from '../common/BrandLogo.tsx';
 import { useLanguage } from '../../i18n/LanguageContext.tsx';
+import { useSiteContent } from '../../context/SiteContentContext.tsx';
+import { sanitizeHttpUrl } from '../../config/agencies.ts';
 import { ArrowUpRight, MapPin, Phone, Mail, ShieldCheck } from 'lucide-react';
 
 interface FooterProps {
@@ -8,7 +10,15 @@ interface FooterProps {
 }
 
 export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
-  const { t, isRtl } = useLanguage();
+  const { t } = useLanguage();
+  const { settings } = useSiteContent();
+
+  const socialLinks = [
+    { label: 'Facebook', url: sanitizeHttpUrl(settings.SOCIAL_FACEBOOK) },
+    { label: 'Instagram', url: sanitizeHttpUrl(settings.SOCIAL_INSTAGRAM) },
+    { label: 'LinkedIn', url: sanitizeHttpUrl(settings.SOCIAL_LINKEDIN) },
+    { label: 'TikTok', url: sanitizeHttpUrl(settings.SOCIAL_TIKTOK) },
+  ].filter((item): item is { label: string; url: string } => Boolean(item.url));
 
   const handleNav = (path: string) => {
     onNavigate(path);
@@ -121,63 +131,43 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               <div className="flex items-start gap-2.5">
                 <MapPin className="w-4 h-4 text-[#FF0000] shrink-0 mt-0.5" />
                 <span dir="ltr" className="text-xs leading-relaxed text-neutral-600 dark:text-neutral-400">
-                  Aflou city zahi ben Aissa
+                  {settings.HEADQUARTERS || 'Aflou city zahi ben Aissa'}
                 </span>
               </div>
               <div className="flex items-start gap-2.5">
                 <Phone className="w-4 h-4 text-[#FF0000] shrink-0 mt-0.5" />
                 <span dir="ltr" className="text-xs font-mono text-neutral-700 dark:text-neutral-300 leading-relaxed">
-                  0564 91 34 40 / 0564 91 34 41 / 0564 91 34 42 / 0564 91 34 43 / 0564 91 34 44
+                  {settings.SUPPORT_PHONE || '0564 91 34 40 / 0564 91 34 41 / 0564 91 34 42 / 0564 91 34 43 / 0564 91 34 44'}
                 </span>
               </div>
               <div className="flex items-center gap-2.5">
                 <Mail className="w-4 h-4 text-[#FF0000] shrink-0" />
                 <span className="text-xs font-mono text-neutral-700 dark:text-neutral-300">
-                  contact@drovaexpress.com
+                  {settings.SUPPORT_EMAIL || 'contact@drovaexpress.com'}
                 </span>
               </div>
 
               {/* Social Channels */}
-              <div className="pt-3">
-                <div className="text-xs text-neutral-500 mb-2">{t.footer.social}</div>
-                <div className="flex items-center gap-3 text-xs">
-                  <a
-                    href="https://facebook.com/drovaexpress"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-[#FF0000] transition-colors"
-                  >
-                    Facebook
-                  </a>
-                  <span>·</span>
-                  <a
-                    href="https://instagram.com/drovaexpress"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-[#FF0000] transition-colors"
-                  >
-                    Instagram
-                  </a>
-                  <span>·</span>
-                  <a
-                    href="https://linkedin.com/company/drovaexpress"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-[#FF0000] transition-colors"
-                  >
-                    LinkedIn
-                  </a>
-                  <span>·</span>
-                  <a
-                    href="https://tiktok.com/@drovaexpress"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-[#FF0000] transition-colors"
-                  >
-                    TikTok
-                  </a>
+              {socialLinks.length > 0 && (
+                <div className="pt-3">
+                  <div className="text-xs text-neutral-500 mb-2">{t.footer.social}</div>
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    {socialLinks.map((social, idx) => (
+                      <React.Fragment key={social.label}>
+                        {idx > 0 && <span>·</span>}
+                        <a
+                          href={social.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hover:text-[#FF0000] transition-colors"
+                        >
+                          {social.label}
+                        </a>
+                      </React.Fragment>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </div>
         </div>

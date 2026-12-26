@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import {
   getEcotrackTrackingUrl,
   navigateToEcotrackTracking,
+  resolveEcotrackBaseUrl,
 } from '../../services/externalTrackingApi.ts';
 import { useLanguage } from '../../i18n/LanguageContext.tsx';
+import { useSiteContent } from '../../context/SiteContentContext.tsx';
 import {
   Search,
   Truck,
@@ -24,13 +26,15 @@ export const TrackingWidget: React.FC<TrackingWidgetProps> = ({
   onCodeChange,
 }) => {
   const { isRtl, language } = useLanguage();
+  const { settings } = useSiteContent();
+  const baseUrl = resolveEcotrackBaseUrl(settings.ECOTRACK_BASE_URL);
   const [code, setCode] = useState(initialCode);
   const [submittedCode, setSubmittedCode] = useState(initialCode.trim());
   const [hasSearched, setHasSearched] = useState(Boolean(initialCode.trim()));
 
   const trimmedCode = code.trim();
-  const directUrl = trimmedCode ? getEcotrackTrackingUrl(trimmedCode) : '';
-  const submittedUrl = submittedCode ? getEcotrackTrackingUrl(submittedCode) : '';
+  const directUrl = trimmedCode ? getEcotrackTrackingUrl(trimmedCode, baseUrl) : '';
+  const submittedUrl = submittedCode ? getEcotrackTrackingUrl(submittedCode, baseUrl) : '';
 
   const handleTrack = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -41,7 +45,7 @@ export const TrackingWidget: React.FC<TrackingWidgetProps> = ({
     setHasSearched(true);
     if (onCodeChange) onCodeChange(clean);
 
-    navigateToEcotrackTracking(clean);
+    navigateToEcotrackTracking(clean, baseUrl);
   };
 
   const buttonLabel =
@@ -145,7 +149,7 @@ export const TrackingWidget: React.FC<TrackingWidgetProps> = ({
           </span>
         </span>
         <span dir="ltr" className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
-          suivi.ecotrack.dz/fr/track/497/{trimmedCode || '{tracking}'}
+          {baseUrl.replace(/^https?:\/\//, '')}{trimmedCode || '{tracking}'}
         </span>
       </div>
 

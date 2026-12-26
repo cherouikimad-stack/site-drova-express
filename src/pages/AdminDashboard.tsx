@@ -1,7 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { BrandLogo } from '../components/common/BrandLogo.tsx';
-import { auth, googleAuthProvider } from '../lib/firebase.ts';
-import { signInWithPopup, signOut, onAuthStateChanged, User } from 'firebase/auth';
+import {
+  auth,
+  googleSignInWithSheets,
+  getSheetsAccessToken,
+  clearSheetsAccessToken,
+} from '../lib/firebase.ts';
+import { signOut, onAuthStateChanged, User } from 'firebase/auth';
+import { GoogleSheetsPanel } from '../components/admin/GoogleSheetsPanel.tsx';
+import { AgenciesManagerPanel } from '../components/admin/AgenciesManagerPanel.tsx';
+import { GoogleSignInButton } from '../components/common/GoogleSignInButton.tsx';
+import { useSiteContent, mergeCoverageWithDefaults, DEFAULT_PUBLIC_SETTINGS } from '../context/SiteContentContext.tsx';
+import { WilayaStatus } from '../config/coverage.ts';
+import { AgencyMarker } from '../config/agencies.ts';
 import {
   ShieldCheck,
   LogOut,
@@ -21,6 +32,9 @@ import {
   AlertCircle,
   ExternalLink,
   Calculator,
+  FileSpreadsheet,
+  Save,
+  Building2,
 } from 'lucide-react';
 import { DEFAULT_TARIFFS, TariffZoneConfig } from '../config/tariffs.ts';
 
@@ -65,24 +79,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
-  // Tab navigation: 'applications' | 'contacts' | 'tariffs' | 'settings' | 'coverage'
-  const [activeTab, setActiveTab] = useState<'applications' | 'contacts' | 'tariffs' | 'settings' | 'coverage'>('applications');
+  const [sheetsAccessToken, setSheetsAccessToken] = useState<string | null>(() => getSheetsAccessToken());
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  const {
+    agencies: liveAgencies,
+    tariffs: liveTariffs,
+    refreshSiteContent,
+    updateSettingsLocal,
+    setAgenciesLocal,
+    setWilayasLocal,
+    setTariffsLocal,
+  } = useSiteContent();
+
+  // Tab navigation: 'applications' | 'contacts' | 'agencies' | 'coverage' | 'tariffs' | 'sheets' | 'settings'
+  type AdminTab = 'applications' | 'contacts' | 'agencies' | 'coverage' | 'tariffs' | 'sheets' | 'settings';
+  const [activeTab, setActiveTab] = useState<AdminTab>(() => {
+    const requestedTab = new URLSearchParams(window.location.search).get('tab');
+    const validTabs = new Set(['applications', 'contacts', 'agencies', 'coverage', 'tariffs', 'sheets', 'settings']);
+    return requestedTab && validTabs.has(requestedTab)
+      ? (requestedTab as AdminTab)
+      : 'applications';
+  });
 
   // Tariffs state
-  const [tariffs, setTariffs] = useState<TariffZoneConfig>(() => {
-    try {
-      const saved = localStorage.getItem('drova_custom_tariffs');
-      return saved ? JSON.parse(saved) : DEFAULT_TARIFFS;
-    } catch (e) {
-      return DEFAULT_TARIFFS;
-    }
-  });
+  const [tariffs, setTariffs] = useState<TariffZoneConfig>(liveTariffs || DEFAULT_TARIFFS);
+  const [savingTariffs, setSavingTariffs] = useState(false);
   const [tariffSavedSuccess, setTariffSavedSuccess] = useState(false);
+  const [tariffError, setTariffError] = useState<string | null>(null);
 
-  const handleSaveTariffs = () => {
-    localStorage.setItem('drova_custom_tariffs', JSON.stringify(tariffs));
-    setTariffSavedSuccess(true);
-    setTimeout(() => setTariffSavedSuccess(false), 3000);
+  const handleSaveTariffs = async () => {
+    if (!authToken) return;
+    setSavingTariffs(true);
+    setTariffSavedSuccess(false);
+    setTariffError(null);
+    try {
+      const res = await fetch('/api/admin/tariffs', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ tariffs }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'فشل حفظ الأسعار');
+      }
+      const saved: TariffZoneConfig = data?.tariffs || tariffs;
+      setTariffs(saved);
+      setTariffsLocal(saved);
+      await refreshSiteContent();
+      setTariffSavedSuccess(true);
+      setTimeout(() => setTariffSavedSuccess(false), 3500);
+    } catch (err) {
+      setTariffError(err instanceof Error ? err.message : 'تعذر حفظ الأسعار على الخادم.');
+    } finally {
+      setSavingTariffs(false);
+    }
   };
 
   // Applications state
@@ -96,18 +150,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   // Contact messages state
   const [contacts, setContacts] = useState<ContactMessage[]>([]);
 
-  // Settings state
+  // Settings state (all editable public variables)
   const [siteSettings, setSiteSettings] = useState<Record<string, string>>({
-    NUMBER_OF_WILAYAS: '35+',
-    NUMBER_OF_AGENCIES: '15',
-    NUMBER_OF_SHIPMENTS: '5000+',
-    NUMBER_OF_PARTNERS: '600+',
+    ...DEFAULT_PUBLIC_SETTINGS,
   });
   const [savingSettings, setSavingSettings] = useState(false);
-  const [settingsSuccess, setSettingsSuccess] = useState(false);
+  const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+
+  // Agencies state (synced to DB via AgenciesManagerPanel)
+  const [adminAgencies, setAdminAgencies] = useState<AgencyMarker[]>(liveAgencies);
 
   // Coverage state
   const [coverageList, setCoverageList] = useState<any[]>([]);
+  const [coverageSearch, setCoverageSearch] = useState('');
+  const [coverageStatusFilter, setCoverageStatusFilter] = useState<'ALL' | WilayaStatus>('ALL');
+  const [coverageFeedback, setCoverageFeedback] = useState<string | null>(null);
+  const [savingWilayaCode, setSavingWilayaCode] = useState<string | null>(null);
 
   // Monitor Firebase Auth state
   useEffect(() => {
@@ -122,6 +181,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         }
       } else {
         setAuthToken(null);
+        clearSheetsAccessToken();
+        setSheetsAccessToken(null);
       }
       setAuthLoading(false);
     });
@@ -130,18 +191,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   }, []);
 
   const handleSignIn = async () => {
+    setAuthNotice(null);
     try {
       setAuthLoading(true);
-      await signInWithPopup(auth, googleAuthProvider);
+      const { user, accessToken } = await googleSignInWithSheets();
+      setSheetsAccessToken(accessToken);
+      setCurrentUser(user);
+      const idToken = await user.getIdToken();
+      setAuthToken(idToken);
     } catch (err) {
       console.error('Login error:', err);
-      alert('Échec de la connexion Google.');
+      setAuthNotice('Échec de la connexion Google. Veuillez autoriser les pop-ups et réessayer.');
     } finally {
       setAuthLoading(false);
     }
   };
 
+  const handleConnectSheets = async () => {
+    const { user, accessToken } = await googleSignInWithSheets();
+    setSheetsAccessToken(accessToken);
+    setCurrentUser(user);
+    const idToken = await user.getIdToken();
+    setAuthToken(idToken);
+  };
+
+  const handleSheetsAuthExpired = () => {
+    clearSheetsAccessToken();
+    setSheetsAccessToken(null);
+  };
+
   const handleSignOut = async () => {
+    clearSheetsAccessToken();
+    setSheetsAccessToken(null);
     await signOut(auth);
     setApplications([]);
     setSelectedApp(null);
@@ -183,18 +264,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         setContacts(contactsData);
       }
 
-      // 4. Settings
-      const settingsRes = await fetch('/api/settings');
+      // 4. Settings (authenticated endpoint includes private Google Sheets link)
+      const settingsRes = await fetch('/api/admin/settings', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
       if (settingsRes.ok) {
         const settingsData = await settingsRes.json();
         setSiteSettings((prev) => ({ ...prev, ...settingsData }));
       }
 
       // 5. Coverage
-      const covRes = await fetch('/api/coverage');
+      const covRes = await fetch('/api/coverage', { cache: 'no-store' });
       if (covRes.ok) {
         const covData = await covRes.json();
         setCoverageList(covData);
+        setWilayasLocal(mergeCoverageWithDefaults(covData));
+      }
+
+      // 6. Agencies
+      const agRes = await fetch('/api/agencies', { cache: 'no-store' });
+      if (agRes.ok) {
+        const agData = await agRes.json();
+        if (Array.isArray(agData)) {
+          setAdminAgencies(agData);
+          setAgenciesLocal(agData);
+        }
+      }
+
+      // 7. Tariffs
+      const tarRes = await fetch('/api/tariffs', { cache: 'no-store' });
+      if (tarRes.ok) {
+        const tarData = await tarRes.json();
+        if (tarData && typeof tarData === 'object') {
+          setTariffs(tarData);
+          setTariffsLocal(tarData);
+        }
       }
     } catch (err) {
       console.error('Failed to load admin data:', err);
@@ -260,13 +364,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     }
   };
 
-  // Save Settings
+  // Save single setting live
   const handleSaveSetting = async (key: string, value: string) => {
     if (!authToken) return;
     setSavingSettings(true);
-    setSettingsSuccess(false);
+    setSettingsSuccess(null);
+    setSettingsError(null);
     try {
-      await fetch('/api/admin/settings', {
+      const res = await fetch('/api/admin/settings', {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -274,33 +379,106 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         },
         body: JSON.stringify({ key, value }),
       });
-      setSettingsSuccess(true);
-      setTimeout(() => setSettingsSuccess(false), 3000);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to save setting');
+      }
+      setSiteSettings((prev) => ({ ...prev, [key]: value }));
+      updateSettingsLocal({ [key]: value });
+      await refreshSiteContent();
+      setSettingsSuccess(`تم حفظ ونشر "${key}" مباشرة على الموقع!`);
+      setTimeout(() => setSettingsSuccess(null), 3500);
     } catch (err) {
       console.error('Failed to save setting:', err);
+      setSettingsError(err instanceof Error ? err.message : 'تعذر حفظ الإعداد.');
+      throw err;
     } finally {
       setSavingSettings(false);
     }
   };
 
-  // Toggle Wilaya Status
-  const handleToggleWilaya = async (code: string, currentStatus: string) => {
+  // Save ALL editable public settings in one click
+  const handleSaveAllSettings = async () => {
     if (!authToken) return;
-    const nextStatus = currentStatus === 'ACTIVE' ? 'COMING_SOON' : 'ACTIVE';
+    setSavingSettings(true);
+    setSettingsSuccess(null);
+    setSettingsError(null);
     try {
-      await fetch(`/api/admin/coverage/${code}`, {
+      const payload: Record<string, string> = {};
+      for (const key of Object.keys(DEFAULT_PUBLIC_SETTINGS)) {
+        payload[key] = siteSettings[key] ?? '';
+      }
+      const res = await fetch('/api/admin/settings/bulk', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ settings: payload }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'تعذر حفظ الإعدادات');
+      }
+      updateSettingsLocal(payload);
+      await refreshSiteContent();
+      setSettingsSuccess('تم حفظ ونشر جميع إعدادات الموقع مباشرة!');
+      setTimeout(() => setSettingsSuccess(null), 4000);
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : 'تعذر حفظ جميع الإعدادات.');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  // Update a wilaya's status, agency count, or delivery modes live
+  const handleUpdateWilaya = async (
+    code: string,
+    updates: {
+      status: WilayaStatus;
+      agenciesCount?: number;
+      homeDelivery?: boolean;
+      stopDesk?: boolean;
+    }
+  ) => {
+    if (!authToken) return;
+    setSavingWilayaCode(code);
+    setCoverageFeedback(null);
+    try {
+      const res = await fetch(`/api/admin/coverage/${code}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify(updates),
       });
-      setCoverageList((prev) =>
-        prev.map((w) => (w.code === code ? { ...w, status: nextStatus } : w))
-      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'فشل تحديث الولاية');
+      }
+      setCoverageList((prev) => {
+        const next = prev.map((w) =>
+          w.code === code
+            ? {
+                ...w,
+                status: updates.status,
+                agenciesCount: updates.agenciesCount ?? w.agenciesCount,
+                homeDelivery: updates.homeDelivery ?? w.homeDelivery,
+                stopDesk: updates.stopDesk ?? w.stopDesk,
+              }
+            : w
+        );
+        setWilayasLocal(mergeCoverageWithDefaults(next));
+        return next;
+      });
+      setCoverageFeedback(`تم تحديث الولاية ${code} ونشر التغيير مباشرة على الخريطة!`);
+      setTimeout(() => setCoverageFeedback(null), 3000);
     } catch (err) {
-      console.error('Failed to update wilaya status:', err);
+      console.error('Failed to update wilaya:', err);
+      setCoverageFeedback(err instanceof Error ? err.message : 'تعذر تحديث الولاية.');
+    } finally {
+      setSavingWilayaCode(null);
     }
   };
 
@@ -356,18 +534,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               Ce panneau gère exclusivement les candidatures marchands et les messages du site public DROVA Express. Il est totalement indépendant du CRM interne.
             </p>
 
+            {authNotice && (
+              <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 text-red-200 text-xs rounded-lg">
+                {authNotice}
+              </div>
+            )}
+
             <div className="space-y-3">
-              <button
+              <GoogleSignInButton
                 onClick={handleSignIn}
                 disabled={authLoading}
-                className="w-full py-3.5 bg-[#FF0000] hover:bg-[#e00000] active:scale-[0.98] disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider rounded-md transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {authLoading ? (
-                  <span>Connexion en cours...</span>
-                ) : (
-                  <span>Connexion Sécurisée (Google Auth)</span>
-                )}
-              </button>
+                label={authLoading ? 'Connexion en cours...' : 'Sign in with Google'}
+                className="w-full py-3"
+              />
 
               <button
                 type="button"
@@ -416,7 +595,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             </div>
 
             {/* Navigation Tabs */}
-            <div className="flex items-center gap-2 border-b border-white/10 pb-3">
+            <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
               <button
                 onClick={() => setActiveTab('applications')}
                 className={`px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer ${
@@ -440,6 +619,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               </button>
 
               <button
+                onClick={() => setActiveTab('agencies')}
+                className={`px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === 'agencies'
+                    ? 'bg-[#FF0000] text-white'
+                    : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>المكاتب والخريطة ({adminAgencies.length})</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('coverage')}
+                className={`px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer ${
+                  activeTab === 'coverage'
+                    ? 'bg-[#FF0000] text-white'
+                    : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                الولايات (58)
+              </button>
+
+              <button
                 onClick={() => setActiveTab('tariffs')}
                 className={`px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer flex items-center gap-1.5 ${
                   activeTab === 'tariffs'
@@ -452,14 +654,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               </button>
 
               <button
-                onClick={() => setActiveTab('coverage')}
-                className={`px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer ${
-                  activeTab === 'coverage'
+                onClick={() => setActiveTab('sheets')}
+                className={`px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === 'sheets'
                     ? 'bg-[#FF0000] text-white'
                     : 'text-neutral-400 hover:text-white hover:bg-white/5'
                 }`}
               >
-                Gestion Couverture
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Google Sheets</span>
               </button>
 
               <button
@@ -739,148 +942,343 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               </div>
             )}
 
-            {/* TAB 3: COVERAGE MANAGEMENT */}
+            {/* TAB: AGENCIES & MAP PINS MANAGER */}
+            {activeTab === 'agencies' && (
+              <AgenciesManagerPanel
+                authToken={authToken}
+                initialAgencies={adminAgencies}
+                onSaved={(saved) => {
+                  setAdminAgencies(saved);
+                  setAgenciesLocal(saved);
+                  refreshSiteContent();
+                }}
+              />
+            )}
+
+            {/* TAB 3: COVERAGE MANAGEMENT (58 WILAYAS) */}
             {activeTab === 'coverage' && (
-              <div className="bg-[#141414] border border-white/10 rounded-xl p-6 shadow-xl space-y-4">
-                <div className="flex items-center justify-between border-b border-white/10 pb-4">
+              <div className="bg-[#141414] border border-white/10 rounded-2xl p-6 shadow-xl space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-4">
                   <div>
-                    <h3 className="text-base font-bold text-white">Gestion de la Couverture Wilayas</h3>
-                    <p className="text-xs text-neutral-400">
-                      Activez ou désactivez les wilayas en un clic selon l'ouverture opérationnelle des agences.
+                    <h3 className="text-base font-bold text-white">إدارة تغطية الولايات (58 Wilayas)</h3>
+                    <p className="text-xs text-neutral-400 mt-1">
+                      غيّر حالة كل ولاية (مغطاة / قريباً / غير متاحة حالياً)، عدد المكاتب، وخيارات التوصيل للمنزل أو المكتب — ينشر مباشرة على الخريطة.
                     </p>
                   </div>
-                  <div className="text-xs font-mono text-neutral-400">
-                    58 WILAYAS
+                  <div className="flex items-center gap-3 text-xs font-mono">
+                    <span className="text-emerald-400">
+                      مغطاة: {coverageList.filter((w) => w.status === 'ACTIVE').length}
+                    </span>
+                    <span className="text-amber-400">
+                      قريباً: {coverageList.filter((w) => w.status === 'COMING_SOON').length}
+                    </span>
+                    <span className="text-neutral-400">
+                      غير متاحة: {coverageList.filter((w) => w.status === 'INACTIVE').length}
+                    </span>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[600px] overflow-y-auto pr-2">
-                  {coverageList.map((w) => (
-                    <div
-                      key={w.code}
-                      className="p-3 bg-[#181818] rounded-lg border border-white/5 flex items-center justify-between"
-                    >
-                      <div>
-                        <div className="text-xs font-bold text-white">
-                          <span className="font-mono text-[#FF0000] mr-2">{w.code}</span>
-                          <span>{w.nameFr}</span>
-                        </div>
-                        <div className="text-[10px] text-neutral-500">{w.nameAr}</div>
-                      </div>
+                {coverageFeedback && (
+                  <div className="p-3 bg-emerald-950/60 border border-emerald-700/60 text-emerald-300 text-xs rounded-xl flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{coverageFeedback}</span>
+                  </div>
+                )}
 
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={coverageSearch}
+                      onChange={(e) => setCoverageSearch(e.target.value)}
+                      placeholder="ابحث باسم الولاية أو الرقم (مثال: 16 أو Alger أو أفلو)..."
+                      className="w-full bg-[#0A0A0A] border border-white/10 rounded-lg pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-[#FF0000]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 bg-[#0A0A0A] border border-white/10 rounded-lg p-1 text-xs">
+                    {(['ALL', 'ACTIVE', 'COMING_SOON', 'INACTIVE'] as const).map((st) => (
                       <button
-                        onClick={() => handleToggleWilaya(w.code, w.status)}
-                        className={`px-2.5 py-1 rounded text-[10px] font-bold cursor-pointer transition-colors ${
-                          w.status === 'ACTIVE'
-                            ? 'bg-emerald-950 text-emerald-400 border border-emerald-700/60'
-                            : 'bg-neutral-800 text-neutral-400 hover:text-white'
+                        key={st}
+                        type="button"
+                        onClick={() => setCoverageStatusFilter(st)}
+                        className={`px-3 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                          coverageStatusFilter === st ? 'bg-[#FF0000] text-white' : 'text-neutral-400 hover:text-white'
                         }`}
                       >
-                        {w.status}
+                        {st === 'ALL'
+                          ? 'الكل'
+                          : st === 'ACTIVE'
+                          ? 'مغطاة'
+                          : st === 'COMING_SOON'
+                          ? 'قريباً'
+                          : 'غير متاحة'}
                       </button>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[650px] overflow-y-auto pr-1">
+                  {coverageList
+                    .filter((w) => {
+                      const matchesStatus =
+                        coverageStatusFilter === 'ALL' || w.status === coverageStatusFilter;
+                      const q = coverageSearch.trim().toLowerCase();
+                      const matchesText =
+                        !q ||
+                        String(w.code).includes(q) ||
+                        String(w.nameAr || '').toLowerCase().includes(q) ||
+                        String(w.nameFr || '').toLowerCase().includes(q);
+                      return matchesStatus && matchesText;
+                    })
+                    .map((w) => {
+                      const isSaving = savingWilayaCode === w.code;
+                      return (
+                        <div
+                          key={w.code}
+                          className="p-3.5 bg-[#181818] rounded-xl border border-white/10 space-y-2.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="text-xs font-bold text-white">
+                                <span className="font-mono text-[#FF0000] mr-2">{w.code}</span>
+                                <span>{w.nameFr}</span>
+                              </div>
+                              <div className="text-[11px] text-neutral-400">{w.nameAr}</div>
+                            </div>
+
+                            <select
+                              value={w.status}
+                              disabled={isSaving}
+                              onChange={(e) =>
+                                handleUpdateWilaya(w.code, {
+                                  status: e.target.value as WilayaStatus,
+                                  agenciesCount: w.agenciesCount ?? 0,
+                                  homeDelivery: Boolean(w.homeDelivery),
+                                  stopDesk: Boolean(w.stopDesk),
+                                })
+                              }
+                              className={`text-[10px] font-bold px-2 py-1 rounded border cursor-pointer focus:outline-none ${
+                                w.status === 'ACTIVE'
+                                  ? 'bg-emerald-950/70 text-emerald-400 border-emerald-700/60'
+                                  : w.status === 'COMING_SOON'
+                                  ? 'bg-amber-950/70 text-amber-400 border-amber-700/60'
+                                  : 'bg-neutral-800 text-neutral-300 border-neutral-600/60'
+                              }`}
+                            >
+                              <option value="ACTIVE" className="bg-[#111] text-white">مغطاة (ACTIVE)</option>
+                              <option value="COMING_SOON" className="bg-[#111] text-white">قريباً (COMING_SOON)</option>
+                              <option value="INACTIVE" className="bg-[#111] text-white">غير متاحة (INACTIVE)</option>
+                            </select>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5 text-[11px]">
+                            <label className="flex items-center gap-1.5 text-neutral-300">
+                              <span>مكاتب:</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={500}
+                                value={w.agenciesCount ?? 0}
+                                disabled={isSaving}
+                                onChange={(e) => {
+                                  const count = Math.max(0, Number(e.target.value) || 0);
+                                  setCoverageList((prev) =>
+                                    prev.map((row) =>
+                                      row.code === w.code ? { ...row, agenciesCount: count } : row
+                                    )
+                                  );
+                                }}
+                                onBlur={(e) =>
+                                  handleUpdateWilaya(w.code, {
+                                    status: (w.status as WilayaStatus) || 'COMING_SOON',
+                                    agenciesCount: Math.max(0, Number(e.target.value) || 0),
+                                    homeDelivery: Boolean(w.homeDelivery),
+                                    stopDesk: Boolean(w.stopDesk),
+                                  })
+                                }
+                                className="w-14 bg-[#0A0A0A] border border-white/15 rounded px-1.5 py-0.5 font-mono text-white text-center"
+                              />
+                            </label>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() =>
+                                  handleUpdateWilaya(w.code, {
+                                    status: (w.status as WilayaStatus) || 'COMING_SOON',
+                                    agenciesCount: w.agenciesCount ?? 0,
+                                    homeDelivery: !w.homeDelivery,
+                                    stopDesk: Boolean(w.stopDesk),
+                                  })
+                                }
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer border ${
+                                  w.homeDelivery
+                                    ? 'bg-emerald-950/60 text-emerald-400 border-emerald-700/40'
+                                    : 'bg-neutral-900 text-neutral-500 border-white/10'
+                                }`}
+                              >
+                                منزل
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() =>
+                                  handleUpdateWilaya(w.code, {
+                                    status: (w.status as WilayaStatus) || 'COMING_SOON',
+                                    agenciesCount: w.agenciesCount ?? 0,
+                                    homeDelivery: Boolean(w.homeDelivery),
+                                    stopDesk: !w.stopDesk,
+                                  })
+                                }
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer border ${
+                                  w.stopDesk
+                                    ? 'bg-blue-950/60 text-blue-400 border-blue-700/40'
+                                    : 'bg-neutral-900 text-neutral-500 border-white/10'
+                                }`}
+                              >
+                                مكتب
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                 </div>
               </div>
             )}
 
-            {/* TAB 4: WEBSITE SETTINGS */}
+            {/* TAB 4: WEBSITE SETTINGS (ALL EDITABLE VARIABLES) */}
             {activeTab === 'settings' && (
-              <div className="bg-[#141414] border border-white/10 rounded-xl p-6 sm:p-8 shadow-xl max-w-2xl space-y-6">
-                <div>
-                  <h3 className="text-base font-bold text-white">Configuration des Statistiques Publiques</h3>
-                  <p className="text-xs text-neutral-400 mt-1">
-                    Ces valeurs alimentent la section "Indicateurs clés" de la page d'accueil sans afficher de fausses statistiques.
-                  </p>
+              <div className="bg-[#141414] border border-white/10 rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-5">
+                  <div>
+                    <h3 className="text-base font-bold text-white flex items-center gap-2">
+                      <Settings className="w-5 h-5 text-[#FF0000]" />
+                      <span>إعدادات الموقع الكاملة (نشر مباشر)</span>
+                    </h3>
+                    <p className="text-xs text-neutral-400 mt-1">
+                      عدّل أي رقم أو هاتف أو بريد أو مقر أو عنوان رئيسي أو رابط تواصل اجتماعي — عند الضغط على حفظ، ينشر التعديل فوراً على جميع صفحات الموقع.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={handleSaveAllSettings}
+                    className="px-6 py-2.5 bg-[#FF0000] hover:bg-[#e00000] disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-md flex items-center gap-2 cursor-pointer shrink-0"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{savingSettings ? 'جاري النشر...' : 'حفظ ونشر الكل مباشرة'}</span>
+                  </button>
                 </div>
 
                 {settingsSuccess && (
-                  <div className="p-3 bg-emerald-950/60 border border-emerald-800 text-emerald-300 text-xs rounded-lg">
-                    Paramètres enregistrés avec succès dans la base de données !
+                  <div className="p-3 bg-emerald-950/60 border border-emerald-800 text-emerald-300 text-xs rounded-xl flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{settingsSuccess}</span>
                   </div>
                 )}
 
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-mono text-neutral-400 mb-1">
-                      [NUMBER_OF_WILAYAS]
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={siteSettings.NUMBER_OF_WILAYAS || ''}
-                        onChange={(e) => setSiteSettings({ ...siteSettings, NUMBER_OF_WILAYAS: e.target.value })}
-                        className="flex-1 bg-[#0A0A0A] border border-white/15 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#FF0000]"
-                      />
-                      <button
-                        onClick={() => handleSaveSetting('NUMBER_OF_WILAYAS', siteSettings.NUMBER_OF_WILAYAS)}
-                        className="px-4 py-2 bg-[#FF0000] text-white text-xs font-bold rounded-lg cursor-pointer"
-                      >
-                        Sauvegarder
-                      </button>
-                    </div>
+                {settingsError && (
+                  <div className="p-3 bg-red-950/60 border border-red-800 text-red-200 text-xs rounded-xl flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{settingsError}</span>
                   </div>
+                )}
 
-                  <div>
-                    <label className="block text-xs font-mono text-neutral-400 mb-1">
-                      [NUMBER_OF_AGENCIES]
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={siteSettings.NUMBER_OF_AGENCIES || ''}
-                        onChange={(e) => setSiteSettings({ ...siteSettings, NUMBER_OF_AGENCIES: e.target.value })}
-                        className="flex-1 bg-[#0A0A0A] border border-white/15 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#FF0000]"
-                      />
-                      <button
-                        onClick={() => handleSaveSetting('NUMBER_OF_AGENCIES', siteSettings.NUMBER_OF_AGENCIES)}
-                        className="px-4 py-2 bg-[#FF0000] text-white text-xs font-bold rounded-lg cursor-pointer"
-                      >
-                        Sauvegarder
-                      </button>
+                {(
+                  [
+                    {
+                      title: 'الإحصائيات والأرقام الرئيسية (الصفحة الرئيسية)',
+                      fields: [
+                        { key: 'NUMBER_OF_WILAYAS', label: 'عدد الولايات المغطاة', dir: 'ltr' },
+                        { key: 'NUMBER_OF_AGENCIES', label: 'عدد المكاتب المفتوحة', dir: 'ltr' },
+                        { key: 'NUMBER_OF_SHIPMENTS', label: 'عدد الشحنات المعالجة', dir: 'ltr' },
+                        { key: 'NUMBER_OF_PARTNERS', label: 'عدد الشركاء والمتاجر', dir: 'ltr' },
+                      ],
+                    },
+                    {
+                      title: 'بيانات الاتصال والمقر الرسمي',
+                      fields: [
+                        { key: 'SUPPORT_PHONE', label: 'أرقام الهاتف الرسمية', dir: 'ltr' },
+                        { key: 'WHATSAPP_SUPPORT', label: 'رقم واتساب الدعم والشكاوى', dir: 'ltr' },
+                        { key: 'SUPPORT_EMAIL', label: 'البريد الإلكتروني الرسمي', dir: 'ltr' },
+                        { key: 'RECLAMATION_EMAIL', label: 'بريد الشكاوى (Réclamations)', dir: 'ltr' },
+                        { key: 'HEADQUARTERS', label: 'عنوان المقر الرئيسي', dir: 'ltr' },
+                        { key: 'WORKING_HOURS', label: 'أوقات العمل', dir: 'auto' },
+                      ],
+                    },
+                    {
+                      title: 'أرقام مصلحة الشكاوى حسب الجهة (Service Réclamation)',
+                      fields: [
+                        { key: 'RECLAMATION_PHONE_EAST', label: 'الشكاوى — الشرق (Est)', dir: 'ltr' },
+                        { key: 'RECLAMATION_PHONE_CENTER_SOUTH', label: 'الشكاوى — الوسط والجنوب (Centre & Sud)', dir: 'ltr' },
+                        { key: 'RECLAMATION_PHONE_WEST', label: 'الشكاوى — الغرب (Ouest)', dir: 'ltr' },
+                      ],
+                    },
+                    {
+                      title: 'بطاقة المحور الرئيسي والولايات (أعلى الصفحة الرئيسية)',
+                      fields: [
+                        { key: 'HERO_HUB_AR', label: 'عنوان المحور الرئيسي (عربي)', dir: 'rtl' },
+                        { key: 'HERO_HUB_FR', label: 'Titre Axe Central (Français)', dir: 'ltr' },
+                        { key: 'HERO_ORIGIN_AR', label: 'نقطة الانطلاق (عربي)', dir: 'rtl' },
+                        { key: 'HERO_ORIGIN_FR', label: 'Origine (Français)', dir: 'ltr' },
+                        { key: 'HERO_ROUTES_AR', label: 'الولايات الرئيسية (عربي)', dir: 'rtl' },
+                        { key: 'HERO_ROUTES_FR', label: 'Routes principales (Français)', dir: 'ltr' },
+                        { key: 'HERO_BADGE_AR', label: 'شارة النقل (عربي)', dir: 'rtl' },
+                        { key: 'HERO_BADGE_FR', label: 'Badge transit (Français)', dir: 'ltr' },
+                        { key: 'HERO_SLA', label: 'مدة التوصيل (SLA)', dir: 'ltr' },
+                      ],
+                    },
+                    {
+                      title: 'روابط التواصل الاجتماعي ورابط التتبع Ecotrack',
+                      fields: [
+                        { key: 'SOCIAL_FACEBOOK', label: 'رابط Facebook', dir: 'ltr' },
+                        { key: 'SOCIAL_INSTAGRAM', label: 'رابط Instagram', dir: 'ltr' },
+                        { key: 'SOCIAL_LINKEDIN', label: 'رابط LinkedIn', dir: 'ltr' },
+                        { key: 'SOCIAL_TIKTOK', label: 'رابط TikTok', dir: 'ltr' },
+                        { key: 'ECOTRACK_BASE_URL', label: 'رابط تتبع الطرود (Ecotrack Base URL)', dir: 'ltr' },
+                      ],
+                    },
+                  ] as const
+                ).map((group) => (
+                  <div key={group.title} className="bg-[#181818] border border-white/5 rounded-xl p-5 space-y-4">
+                    <h4 className="text-sm font-bold text-white border-b border-white/10 pb-2">
+                      {group.title}
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {group.fields.map((field) => (
+                        <div key={field.key}>
+                          <label className="block text-xs text-neutral-300 mb-1">
+                            {field.label}{' '}
+                            <span className="font-mono text-[10px] text-neutral-500">[{field.key}]</span>
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              dir={field.dir}
+                              value={siteSettings[field.key] ?? ''}
+                              onChange={(e) =>
+                                setSiteSettings({ ...siteSettings, [field.key]: e.target.value })
+                              }
+                              className="flex-1 min-w-0 bg-[#0A0A0A] border border-white/15 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#FF0000]"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingSettings}
+                              onClick={() => handleSaveSetting(field.key, siteSettings[field.key] ?? '')}
+                              className="px-3.5 py-2 bg-[#FF0000] hover:bg-[#e00000] disabled:opacity-50 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0"
+                            >
+                              حفظ
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-mono text-neutral-400 mb-1">
-                      [NUMBER_OF_SHIPMENTS]
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={siteSettings.NUMBER_OF_SHIPMENTS || ''}
-                        onChange={(e) => setSiteSettings({ ...siteSettings, NUMBER_OF_SHIPMENTS: e.target.value })}
-                        className="flex-1 bg-[#0A0A0A] border border-white/15 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#FF0000]"
-                      />
-                      <button
-                        onClick={() => handleSaveSetting('NUMBER_OF_SHIPMENTS', siteSettings.NUMBER_OF_SHIPMENTS)}
-                        className="px-4 py-2 bg-[#FF0000] text-white text-xs font-bold rounded-lg cursor-pointer"
-                      >
-                        Sauvegarder
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-mono text-neutral-400 mb-1">
-                      [NUMBER_OF_PARTNERS]
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={siteSettings.NUMBER_OF_PARTNERS || ''}
-                        onChange={(e) => setSiteSettings({ ...siteSettings, NUMBER_OF_PARTNERS: e.target.value })}
-                        className="flex-1 bg-[#0A0A0A] border border-white/15 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-[#FF0000]"
-                      />
-                      <button
-                        onClick={() => handleSaveSetting('NUMBER_OF_PARTNERS', siteSettings.NUMBER_OF_PARTNERS)}
-                        className="px-4 py-2 bg-[#FF0000] text-white text-xs font-bold rounded-lg cursor-pointer"
-                      >
-                        Sauvegarder
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                ))}
               </div>
             )}
 
@@ -894,23 +1292,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                       <span>إدارة أسعار وتكاليف التوصيل (Tarifs de Livraison)</span>
                     </h3>
                     <p className="text-xs text-neutral-400 mt-1">
-                      يمكنك تعديل أسعار الشحن الأساسية وحاسبة التكلفة الفورية التي تظهر للزوار والتجار على الموقع.
+                      يتم حفظ الأسعار مباشرة في قاعدة البيانات وتطبيقها فوراً على حاسبة الأسعار لجميع زوار الموقع.
                     </p>
                   </div>
 
                   <button
                     onClick={handleSaveTariffs}
-                    className="px-6 py-2.5 bg-[#FF0000] hover:bg-[#e00000] text-white font-bold text-xs uppercase rounded-xl transition-all shadow-md cursor-pointer flex items-center gap-2 self-start sm:self-auto"
+                    disabled={savingTariffs}
+                    className="px-6 py-2.5 bg-[#FF0000] hover:bg-[#e00000] disabled:opacity-50 text-white font-bold text-xs uppercase rounded-xl transition-all shadow-md cursor-pointer flex items-center gap-2 self-start sm:self-auto"
                   >
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>حفظ كافة الأسعار (Enregistrer)</span>
+                    <span>{savingTariffs ? 'جاري النشر...' : 'حفظ ونشر الأسعار مباشرة'}</span>
                   </button>
                 </div>
 
                 {tariffSavedSuccess && (
                   <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs rounded-xl flex items-center gap-2 animate-in fade-in">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>تم حفظ وتحديث أسعار التوصيل بنجاح. حاسبة الموقع الآن تطبق هذه الأسعار فوراً.</span>
+                    <span>تم حفظ ونشر أسعار التوصيل بنجاح لجميع الزوار. حاسبة الموقع تطبقها الآن فوراً.</span>
+                  </div>
+                )}
+
+                {tariffError && (
+                  <div className="p-3 bg-red-500/10 border border-red-500/30 text-red-200 text-xs rounded-xl flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{tariffError}</span>
                   </div>
                 )}
 
@@ -1066,18 +1472,75 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                       <span className="text-xs font-mono text-neutral-400">DZD/KG</span>
                     </div>
                   </div>
+
+                  {/* COD Free Threshold */}
+                  <div className="bg-[#1A1A1A] p-4 rounded-xl border border-white/5 space-y-2">
+                    <label className="block text-xs font-semibold text-neutral-300">
+                      سقف التحصيل المجاني (COD)
+                    </label>
+                    <p className="text-[11px] text-neutral-400">
+                      المبلغ الأقصى لتحصيل COD مجاناً بدون عمولة إضافية
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        value={tariffs.codFreeThreshold}
+                        onChange={(e) => setTariffs({ ...tariffs, codFreeThreshold: Number(e.target.value) })}
+                        className="w-full bg-[#0E0E0E] border border-white/10 rounded-lg px-3 py-2 text-sm font-mono text-white focus:outline-none focus:border-[#FF0000]"
+                      />
+                      <span className="text-xs font-mono text-neutral-400">DZD</span>
+                    </div>
+                  </div>
+
+                  {/* COD Percentage Fee */}
+                  <div className="bg-[#1A1A1A] p-4 rounded-xl border border-white/5 space-y-2">
+                    <label className="block text-xs font-semibold text-neutral-300">
+                      نسبة عمولة COD فوق السقف
+                    </label>
+                    <p className="text-[11px] text-neutral-400">
+                      النسبة العشرية (مثال: 0.01 تعني 1%)
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        max="1"
+                        value={tariffs.codPercentageFee}
+                        onChange={(e) => setTariffs({ ...tariffs, codPercentageFee: Number(e.target.value) })}
+                        className="w-full bg-[#0E0E0E] border border-white/10 rounded-lg px-3 py-2 text-sm font-mono text-white focus:outline-none focus:border-[#FF0000]"
+                      />
+                      <span className="text-xs font-mono text-neutral-400">{(tariffs.codPercentageFee * 100).toFixed(1)}%</span>
+                    </div>
+                  </div>
                 </div>
 
                 <div className="pt-4 border-t border-white/10 flex justify-end">
                   <button
                     onClick={handleSaveTariffs}
-                    className="px-6 py-3 bg-[#FF0000] hover:bg-[#e00000] text-white font-bold text-xs uppercase rounded-xl transition-all shadow-md cursor-pointer flex items-center gap-2"
+                    disabled={savingTariffs}
+                    className="px-6 py-3 bg-[#FF0000] hover:bg-[#e00000] disabled:opacity-50 text-white font-bold text-xs uppercase rounded-xl transition-all shadow-md cursor-pointer flex items-center gap-2"
                   >
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>حفظ وتطبيق الأسعار على الموقع فوراً</span>
+                    <span>{savingTariffs ? 'جاري النشر...' : 'حفظ ونشر الأسعار على الموقع فوراً'}</span>
                   </button>
                 </div>
               </div>
+            )}
+
+            {/* TAB: GOOGLE SHEETS SYNC */}
+            {activeTab === 'sheets' && (
+              <GoogleSheetsPanel
+                authToken={authToken}
+                sheetsAccessToken={sheetsAccessToken}
+                userEmail={currentUser?.email}
+                totalApplicationsCount={stats.TOTAL}
+                contactsCount={contacts.length}
+                siteSettings={siteSettings}
+                onConnectSheets={handleConnectSheets}
+                onAuthExpired={handleSheetsAuthExpired}
+                onSaveSetting={handleSaveSetting}
+              />
             )}
           </div>
         )}

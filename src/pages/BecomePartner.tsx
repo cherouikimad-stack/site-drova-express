@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { ALGERIA_WILAYAS } from '../config/coverage.ts';
 import { validateMerchantApplication, MerchantFormInput } from '../utils/validation.ts';
+import { postJsonWithRetry, getFormSubmitErrorMessage } from '../utils/api.ts';
 import { ScrollReveal } from '../components/common/ScrollReveal.tsx';
 import { CheckCircle2, AlertCircle, ArrowLeft, ArrowRight, ShieldCheck, HelpCircle } from 'lucide-react';
 
@@ -19,7 +20,7 @@ export const BecomePartner: React.FC<BecomePartnerProps> = ({ onNavigate }) => {
     whatsapp: '',
     wilaya: '16 - Alger',
     commune: '',
-    businessType: 'E-commerce',
+    businessType: 'E-commerce (Boutique en ligne)',
     productCategory: 'Vêtements & Mode',
     estimatedDailyParcels: 10,
     currentDeliveryCompany: '',
@@ -68,28 +69,23 @@ export const BecomePartner: React.FC<BecomePartnerProps> = ({ onNavigate }) => {
 
     setIsSubmitting(true);
     try {
-      const response = await fetch('/api/merchant-applications', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+      const result = await postJsonWithRetry('/api/merchant-applications', {
+        ...formData,
+        estimatedDailyParcels: Number(formData.estimatedDailyParcels),
       });
 
-      const data = await response.json();
-
-      if (!response.ok) {
-        if (data.errors) {
-          setErrors(data.errors);
+      if (!result.ok) {
+        if (result.data?.errors) {
+          setErrors(result.data.errors);
         } else {
-          setServerError(data.error || 'Erreur lors de l’envoi de votre demande.');
+          setServerError(getFormSubmitErrorMessage(result, language));
         }
+        window.scrollTo({ top: 200, behavior: 'smooth' });
         return;
       }
 
       setIsSuccess(true);
       window.scrollTo({ top: 150, behavior: 'smooth' });
-    } catch (err) {
-      console.error('Submission failed:', err);
-      setServerError('Une erreur réseau est survenue. Veuillez vérifier votre connexion et réessayer.');
     } finally {
       setIsSubmitting(false);
     }

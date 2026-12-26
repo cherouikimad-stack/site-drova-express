@@ -1,4 +1,4 @@
-import { db } from './index.ts';
+import { db, withDbRetry } from './index.ts';
 import { merchantApplications } from './schema.ts';
 import { eq, desc, sql, ilike, or } from 'drizzle-orm';
 
@@ -22,26 +22,28 @@ export interface NewMerchantApplication {
 
 export async function createMerchantApplication(data: NewMerchantApplication) {
   try {
-    const inserted = await db.insert(merchantApplications)
-      .values({
-        storeName: data.storeName.trim(),
-        contactPerson: data.contactPerson.trim(),
-        phone: data.phone.trim(),
-        whatsapp: data.whatsapp ? data.whatsapp.trim() : null,
-        wilaya: data.wilaya.trim(),
-        commune: data.commune.trim(),
-        businessType: data.businessType.trim(),
-        productCategory: data.productCategory.trim(),
-        estimatedDailyParcels: data.estimatedDailyParcels,
-        currentDeliveryCompany: data.currentDeliveryCompany ? data.currentDeliveryCompany.trim() : null,
-        facebookUrl: data.facebookUrl ? data.facebookUrl.trim() : null,
-        instagramUrl: data.instagramUrl ? data.instagramUrl.trim() : null,
-        websiteUrl: data.websiteUrl ? data.websiteUrl.trim() : null,
-        notes: data.notes ? data.notes.trim() : null,
-        privacyAccepted: data.privacyAccepted,
-        status: 'NEW',
-      })
-      .returning();
+    const inserted = await withDbRetry(() =>
+      db.insert(merchantApplications)
+        .values({
+          storeName: data.storeName.trim(),
+          contactPerson: data.contactPerson.trim(),
+          phone: data.phone.trim(),
+          whatsapp: data.whatsapp ? data.whatsapp.trim() : null,
+          wilaya: data.wilaya.trim(),
+          commune: data.commune.trim(),
+          businessType: data.businessType.trim(),
+          productCategory: data.productCategory.trim(),
+          estimatedDailyParcels: data.estimatedDailyParcels,
+          currentDeliveryCompany: data.currentDeliveryCompany ? data.currentDeliveryCompany.trim() : null,
+          facebookUrl: data.facebookUrl ? data.facebookUrl.trim() : null,
+          instagramUrl: data.instagramUrl ? data.instagramUrl.trim() : null,
+          websiteUrl: data.websiteUrl ? data.websiteUrl.trim() : null,
+          notes: data.notes ? data.notes.trim() : null,
+          privacyAccepted: data.privacyAccepted,
+          status: 'NEW',
+        })
+        .returning()
+    );
 
     return inserted[0];
   } catch (error) {
@@ -78,7 +80,7 @@ export async function getMerchantApplications(params: {
       );
     }
 
-    return await query.orderBy(desc(merchantApplications.createdAt)).limit(limit).offset(offset);
+    return await withDbRetry(() => query.orderBy(desc(merchantApplications.createdAt)).limit(limit).offset(offset));
   } catch (error) {
     console.error('Database query failed for merchant applications.');
     throw new Error('Database query failed for merchant applications', { cause: error });
@@ -115,12 +117,14 @@ export async function updateMerchantApplicationStatus(id: number, status: string
 
 export async function getMerchantApplicationsStats() {
   try {
-    const all = await db.select({
-      status: merchantApplications.status,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(merchantApplications)
-    .groupBy(merchantApplications.status);
+    const all = await withDbRetry(() =>
+      db.select({
+        status: merchantApplications.status,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(merchantApplications)
+      .groupBy(merchantApplications.status)
+    );
 
     const stats = {
       TOTAL: 0,

@@ -1,38 +1,26 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { ALGERIA_WILAYAS, WilayaData } from '../../config/coverage.ts';
-import { DEFAULT_TARIFFS, TariffZoneConfig, calculateShippingRate } from '../../config/tariffs.ts';
+import React, { useState, useMemo } from 'react';
+import { calculateShippingRate } from '../../config/tariffs.ts';
+import { useSiteContent } from '../../context/SiteContentContext.tsx';
 import { useLanguage } from '../../i18n/LanguageContext.tsx';
-import { Calculator, Truck, Building2, Package, ArrowRight, ShieldCheck, Check } from 'lucide-react';
+import { Calculator, Truck, Building2, ArrowRight } from 'lucide-react';
 
 interface ShippingCalculatorProps {
   onSelectAction?: () => void;
 }
 
 export const ShippingCalculator: React.FC<ShippingCalculatorProps> = ({ onSelectAction }) => {
-  const { isRtl, language } = useLanguage();
+  const { language } = useLanguage();
+  const { tariffs, wilayas } = useSiteContent();
   const [fromCode, setFromCode] = useState<string>('16'); // Default Alger
   const [toCode, setToCode] = useState<string>('31'); // Default Oran
   const [deliveryType, setDeliveryType] = useState<'DOMICILE' | 'STOP_DESK'>('DOMICILE');
   const [weightKg, setWeightKg] = useState<number>(1);
   const [codAmount, setCodAmount] = useState<number>(4500);
-  const [tariffs, setTariffs] = useState<TariffZoneConfig>(DEFAULT_TARIFFS);
 
-  // Load custom tariffs from server/localStorage if configured
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem('drova_custom_tariffs');
-      if (saved) {
-        setTariffs(JSON.parse(saved));
-      }
-    } catch (e) {
-      // Use defaults
-    }
-  }, []);
-
-  // Pricing Calculation using centralized tariff matrix
+  // Pricing Calculation using live centralized tariff matrix
   const calculation = useMemo(() => {
-    const fromWilaya = ALGERIA_WILAYAS.find((w) => w.code === fromCode);
-    const toWilaya = ALGERIA_WILAYAS.find((w) => w.code === toCode);
+    const fromWilaya = wilayas.find((w) => w.code === fromCode);
+    const toWilaya = wilayas.find((w) => w.code === toCode);
 
     if (!fromWilaya || !toWilaya) {
       return {
@@ -61,7 +49,7 @@ export const ShippingCalculator: React.FC<ShippingCalculatorProps> = ({ onSelect
       fromName: language === 'ar' ? fromWilaya.nameAr : fromWilaya.nameFr,
       toName: language === 'ar' ? toWilaya.nameAr : toWilaya.nameFr,
     };
-  }, [fromCode, toCode, deliveryType, weightKg, codAmount, tariffs, language]);
+  }, [fromCode, toCode, deliveryType, weightKg, codAmount, tariffs, wilayas, language]);
 
   return (
     <div className="bg-white dark:bg-[#141414] border border-neutral-200 dark:border-white/10 rounded-2xl shadow-xl overflow-hidden transition-colors">
@@ -100,7 +88,7 @@ export const ShippingCalculator: React.FC<ShippingCalculatorProps> = ({ onSelect
                 onChange={(e) => setFromCode(e.target.value)}
                 className="w-full bg-neutral-50 dark:bg-[#0C0C0C] border border-neutral-300 dark:border-white/15 rounded-xl px-3 py-2 text-xs font-medium text-neutral-900 dark:text-white focus:outline-none focus:border-[#FF0000]"
               >
-                {ALGERIA_WILAYAS.map((w) => (
+                {wilayas.map((w) => (
                   <option key={`from-${w.code}`} value={w.code}>
                     {w.code} - {language === 'ar' ? w.nameAr : w.nameFr} ({w.nameFr})
                   </option>
@@ -118,7 +106,7 @@ export const ShippingCalculator: React.FC<ShippingCalculatorProps> = ({ onSelect
                 onChange={(e) => setToCode(e.target.value)}
                 className="w-full bg-neutral-50 dark:bg-[#0C0C0C] border border-neutral-300 dark:border-white/15 rounded-xl px-3 py-2 text-xs font-medium text-neutral-900 dark:text-white focus:outline-none focus:border-[#FF0000]"
               >
-                {ALGERIA_WILAYAS.map((w) => (
+                {wilayas.map((w) => (
                   <option key={`to-${w.code}`} value={w.code}>
                     {w.code} - {language === 'ar' ? w.nameAr : w.nameFr} ({w.nameFr})
                   </option>

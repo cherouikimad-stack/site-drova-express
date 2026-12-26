@@ -1,156 +1,24 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ALGERIA_WILAYAS } from '../../config/coverage.ts';
+import {
+  AgencyMarker,
+  AgencyStatus,
+  DEFAULT_DROVA_AGENCIES,
+  sanitizeHttpUrl,
+} from '../../config/agencies.ts';
+import { useSiteContent } from '../../context/SiteContentContext.tsx';
 import { useLanguage } from '../../i18n/LanguageContext.tsx';
-import { MapPin, Key, ExternalLink, CheckCircle, Navigation, ShieldCheck, Sparkles } from 'lucide-react';
+import { MapPin, Key, ExternalLink, CheckCircle, Navigation, Clock, XCircle, Phone } from 'lucide-react';
 
-interface AgencyMarker {
-  id: string;
-  nameAr: string;
-  nameFr: string;
-  wilayaCode: string;
-  wilayaAr: string;
-  wilayaFr: string;
-  lat: number;
-  lng: number;
-  mapsUrl?: string;
-}
-
-// Official opened DROVA Express offices across Algeria (15 offices total in the network)
-export const DROVA_AGENCIES: AgencyMarker[] = [
-  {
-    id: 'aflou-03',
-    nameAr: 'مكتب أفلو',
-    nameFr: 'Bureau Aflou',
-    wilayaCode: '03',
-    wilayaAr: 'الأغواط',
-    wilayaFr: 'Laghouat',
-    lat: 34.1128,
-    lng: 2.1023,
-    mapsUrl: 'https://maps.app.goo.gl/XMnAWvfXM5kp2FJdA',
-  },
-  {
-    id: 'bab-ezzouar-16',
-    nameAr: 'مكتب باب الزوار',
-    nameFr: 'Bureau Bab Ezzouar',
-    wilayaCode: '16',
-    wilayaAr: 'الجزائر',
-    wilayaFr: 'Alger',
-    lat: 36.7262,
-    lng: 3.1829,
-    mapsUrl: 'https://maps.app.goo.gl/7SdsnjHAEoD9oiZo8',
-  },
-  {
-    id: 'sig-29',
-    nameAr: 'مكتب سيق',
-    nameFr: 'Bureau Sig',
-    wilayaCode: '29',
-    wilayaAr: 'معسكر',
-    wilayaFr: 'Mascara',
-    lat: 35.5283,
-    lng: -0.1937,
-    mapsUrl: 'https://maps.app.goo.gl/e94pa1PZaGjpWcCB8',
-  },
-  {
-    id: 'el-khroub-25',
-    nameAr: 'مكتب الخروب',
-    nameFr: 'Bureau El Khroub',
-    wilayaCode: '25',
-    wilayaAr: 'قسنطينة',
-    wilayaFr: 'Constantine',
-    lat: 36.2633,
-    lng: 6.6936,
-    mapsUrl: 'https://maps.app.goo.gl/JALUN8GknC3rCQvr5',
-  },
-  {
-    id: 'medea-26',
-    nameAr: 'مكتب المدية',
-    nameFr: 'Bureau Médéa',
-    wilayaCode: '26',
-    wilayaAr: 'المدية',
-    wilayaFr: 'Médéa',
-    lat: 36.2642,
-    lng: 2.7539,
-    mapsUrl: 'https://maps.app.goo.gl/aokWdPzkVr232ZXSA',
-  },
-  {
-    id: 'chetouane-13',
-    nameAr: 'مكتب شتوان - تلمسان',
-    nameFr: 'Bureau Chetouane - Tlemcen',
-    wilayaCode: '13',
-    wilayaAr: 'تلمسان',
-    wilayaFr: 'Tlemcen',
-    lat: 34.9214,
-    lng: -1.2951,
-    mapsUrl: 'https://maps.app.goo.gl/uJyFJMKhow7xp12N8',
-  },
-  {
-    id: 'hennaya-13',
-    nameAr: 'مكتب الحناية - تلمسان',
-    nameFr: 'Bureau Hennaya - Tlemcen',
-    wilayaCode: '13',
-    wilayaAr: 'تلمسان',
-    wilayaFr: 'Tlemcen',
-    lat: 34.9514,
-    lng: -1.3681,
-  },
-  {
-    id: 'ali-mendjeli-25',
-    nameAr: 'مكتب علي منجلي',
-    nameFr: 'Bureau Ali Mendjeli',
-    wilayaCode: '25',
-    wilayaAr: 'قسنطينة',
-    wilayaFr: 'Constantine',
-    lat: 36.2456,
-    lng: 6.5719,
-  },
-  {
-    id: 'msila-28',
-    nameAr: 'مكتب المسيلة',
-    nameFr: "Bureau M'Sila",
-    wilayaCode: '28',
-    wilayaAr: 'المسيلة',
-    wilayaFr: "M'Sila",
-    lat: 35.7058,
-    lng: 4.5419,
-  },
-  {
-    id: 'sba-22',
-    nameAr: 'مكتب سيدي بلعباس',
-    nameFr: 'Bureau Sidi Bel Abbès',
-    wilayaCode: '22',
-    wilayaAr: 'سيدي بلعباس',
-    wilayaFr: 'Sidi Bel Abbès',
-    lat: 35.1899,
-    lng: -0.6309,
-  },
-  {
-    id: 'el-eulma-19',
-    nameAr: 'مكتب العلمة',
-    nameFr: 'Bureau El Eulma',
-    wilayaCode: '19',
-    wilayaAr: 'سطيف',
-    wilayaFr: 'Sétif',
-    lat: 36.1528,
-    lng: 5.6902,
-  },
-  {
-    id: 'ksar-el-boukhari-26',
-    nameAr: 'مكتب قصر البخاري',
-    nameFr: 'Bureau Ksar El Boukhari',
-    wilayaCode: '26',
-    wilayaAr: 'المدية',
-    wilayaFr: 'Médéa',
-    lat: 35.8889,
-    lng: 2.7491,
-  },
-];
+// Re-export default list for backwards compatibility
+export const DROVA_AGENCIES: AgencyMarker[] = DEFAULT_DROVA_AGENCIES;
 
 interface GoogleMapsViewProps {
   onSelectAgency?: (agency: AgencyMarker) => void;
 }
 
 export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }) => {
-  const { t, isRtl, language } = useLanguage();
+  const { language } = useLanguage();
+  const { agencies, settings } = useSiteContent();
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const [apiKey, setApiKey] = useState<string>(() => {
     return (
@@ -162,8 +30,19 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
   const [inputKey, setInputKey] = useState('');
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [isMapLoaded, setIsMapLoaded] = useState(false);
-  const [selectedAgency, setSelectedAgency] = useState<AgencyMarker>(DROVA_AGENCIES[0]);
+  const [selectedAgency, setSelectedAgency] = useState<AgencyMarker | null>(agencies[0] || null);
   const [filterWilaya, setFilterWilaya] = useState<string>('ALL');
+
+  // Keep selected agency synced when live agencies update
+  useEffect(() => {
+    if (agencies.length === 0) {
+      setSelectedAgency(null);
+      return;
+    }
+    if (!selectedAgency || !agencies.some((a) => a.id === selectedAgency.id)) {
+      setSelectedAgency(agencies[0]);
+    }
+  }, [agencies, selectedAgency]);
 
   // Load Google Maps script when API key is provided
   useEffect(() => {
@@ -179,7 +58,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
 
     const script = document.createElement('script');
     script.id = 'google-maps-script';
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=places`;
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&libraries=places`;
     script.async = true;
     script.defer = true;
     script.onload = () => {
@@ -189,7 +68,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
       console.warn('Google Maps script failed to load. Check API key.');
     };
     document.head.appendChild(script);
-  }, [apiKey]);
+  }, [apiKey, agencies, language]);
 
   const initGoogleMap = () => {
     if (!mapContainerRef.current || !(window as any).google?.maps) return;
@@ -197,52 +76,17 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
     try {
       const google = (window as any).google;
       const map = new google.maps.Map(mapContainerRef.current, {
-        center: { lat: 36.7538, lng: 3.0588 }, // Algiers coordinates
-        zoom: 7,
+        center: { lat: 35.5, lng: 2.5 },
+        zoom: 6,
         mapTypeId: 'roadmap',
         styles: [
           { elementType: 'geometry', stylers: [{ color: '#242f3e' }] },
           { elementType: 'labels.text.stroke', stylers: [{ color: '#242f3e' }] },
           { elementType: 'labels.text.fill', stylers: [{ color: '#746855' }] },
           {
-            featureType: 'administrative.locality',
-            elementType: 'labels.text.fill',
-            stylers: [{ color: '#d59563' }],
-          },
-          {
-            featureType: 'poi',
-            elementType: 'labels.text.fill',
-            stylers: [{ color: '#d59563' }],
-          },
-          {
             featureType: 'road',
             elementType: 'geometry',
             stylers: [{ color: '#38414e' }],
-          },
-          {
-            featureType: 'road',
-            elementType: 'geometry.stroke',
-            stylers: [{ color: '#212a37' }],
-          },
-          {
-            featureType: 'road',
-            elementType: 'labels.text.fill',
-            stylers: [{ color: '#9ca5b3' }],
-          },
-          {
-            featureType: 'road.highway',
-            elementType: 'geometry',
-            stylers: [{ color: '#746855' }],
-          },
-          {
-            featureType: 'road.highway',
-            elementType: 'geometry.stroke',
-            stylers: [{ color: '#1f2835' }],
-          },
-          {
-            featureType: 'road.highway',
-            elementType: 'labels.text.fill',
-            stylers: [{ color: '#f3d19c' }],
           },
           {
             featureType: 'water',
@@ -252,15 +96,22 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
         ],
       });
 
-      // Add DROVA markers
-      DROVA_AGENCIES.forEach((agency) => {
+      // Add live DROVA markers safely (DOM construction avoids HTML injection)
+      agencies.forEach((agency) => {
+        const markerColor =
+          agency.status === 'OPEN'
+            ? '#FF0000'
+            : agency.status === 'COMING_SOON'
+            ? '#F59E0B'
+            : '#6B7280';
+
         const marker = new google.maps.Marker({
           position: { lat: agency.lat, lng: agency.lng },
           map,
           title: language === 'ar' ? agency.nameAr : agency.nameFr,
           icon: {
             path: google.maps.SymbolPath.CIRCLE,
-            fillColor: '#FF0000',
+            fillColor: markerColor,
             fillOpacity: 1,
             strokeColor: '#FFFFFF',
             strokeWeight: 2,
@@ -268,14 +119,72 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
           },
         });
 
+        const container = document.createElement('div');
+        container.style.color = '#0c0c0c';
+        container.style.fontFamily = 'Cairo, sans-serif';
+        container.style.padding = '6px';
+        container.style.maxWidth = '240px';
+
+        const titleEl = document.createElement('strong');
+        titleEl.style.color = markerColor;
+        titleEl.style.fontSize = '13px';
+        titleEl.textContent = language === 'ar' ? agency.nameAr : agency.nameFr;
+        container.appendChild(titleEl);
+
+        const wilayaEl = document.createElement('div');
+        wilayaEl.style.fontSize = '11px';
+        wilayaEl.style.marginTop = '4px';
+        wilayaEl.style.color = '#444';
+        wilayaEl.textContent = `${agency.wilayaAr} (${agency.wilayaCode}) - ${agency.wilayaFr}`;
+        container.appendChild(wilayaEl);
+
+        const statusEl = document.createElement('div');
+        statusEl.style.fontSize = '11px';
+        statusEl.style.marginTop = '3px';
+        statusEl.style.fontWeight = 'bold';
+        statusEl.textContent =
+          agency.status === 'OPEN'
+            ? language === 'ar' ? 'الحالة: مفتوح' : 'Statut: Ouvert'
+            : agency.status === 'COMING_SOON'
+            ? language === 'ar' ? 'الحالة: قريباً' : 'Statut: Bientôt'
+            : language === 'ar' ? 'الحالة: غير متاح حالياً' : 'Statut: Indisponible';
+        container.appendChild(statusEl);
+
+        if (agency.address) {
+          const addrEl = document.createElement('div');
+          addrEl.style.fontSize = '11px';
+          addrEl.style.marginTop = '3px';
+          addrEl.style.color = '#555';
+          addrEl.textContent = agency.address;
+          container.appendChild(addrEl);
+        }
+
+        if (agency.phone) {
+          const phoneEl = document.createElement('div');
+          phoneEl.style.fontSize = '11px';
+          phoneEl.style.marginTop = '3px';
+          phoneEl.style.color = '#222';
+          phoneEl.textContent = agency.phone;
+          container.appendChild(phoneEl);
+        }
+
+        const safeUrl = sanitizeHttpUrl(agency.mapsUrl);
+        if (safeUrl) {
+          const linkEl = document.createElement('a');
+          linkEl.href = safeUrl;
+          linkEl.target = '_blank';
+          linkEl.rel = 'noopener noreferrer';
+          linkEl.style.display = 'inline-block';
+          linkEl.style.marginTop = '6px';
+          linkEl.style.color = '#FF0000';
+          linkEl.style.fontWeight = 'bold';
+          linkEl.style.fontSize = '11px';
+          linkEl.textContent = 'Ouvrir sur Google Maps';
+          container.appendChild(linkEl);
+        }
+
         const infoWindow = new google.maps.InfoWindow({
-          content: `
-            <div style="color: #0c0c0c; font-family: Cairo, sans-serif; padding: 6px; max-width: 240px;">
-              <strong style="color: #FF0000; font-size: 13px;">${agency.nameAr}</strong>
-              <div style="font-size: 11px; margin-top: 4px; color: #444;">${agency.wilayaAr} (${agency.wilayaCode}) - ${agency.wilayaFr}</div>
-              ${agency.mapsUrl ? `<a href="${agency.mapsUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;color:#FF0000;font-weight:bold;font-size:11px;">Ouvrir sur Google Maps</a>` : ''}
-            </div>
-          `,
+          content: container,
         });
 
         marker.addListener('click', () => {
@@ -300,8 +209,35 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
 
   const filteredAgencies =
     filterWilaya === 'ALL'
-      ? DROVA_AGENCIES
-      : DROVA_AGENCIES.filter((a) => a.wilayaCode === filterWilaya);
+      ? agencies
+      : agencies.filter((a) => a.wilayaCode === filterWilaya);
+
+  const openCount = agencies.filter((a) => a.status === 'OPEN').length;
+
+  const renderStatusIcon = (status: AgencyStatus) => {
+    if (status === 'COMING_SOON') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-500">
+          <Clock className="w-3 h-3" />
+          {language === 'ar' ? 'قريباً' : 'Bientôt'}
+        </span>
+      );
+    }
+    if (status === 'CLOSED') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-neutral-400">
+          <XCircle className="w-3 h-3" />
+          {language === 'ar' ? 'غير متاح' : 'Indisponible'}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-500">
+        <CheckCircle className="w-3 h-3" />
+        {language === 'ar' ? 'مفتوح' : 'Ouvert'}
+      </span>
+    );
+  };
 
   return (
     <div className="relative rounded-2xl overflow-hidden border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#121212] shadow-xl">
@@ -338,12 +274,9 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
           {apiKey ? (
             <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
           ) : (
-            /* Elegant Simulated Interactive Map View when awaiting API Key */
             <div className="absolute inset-0 bg-[#0B0F19] flex flex-col items-center justify-center p-6 text-center">
-              {/* Radar grid background */}
               <div className="absolute inset-0 bg-grid-pattern opacity-30 pointer-events-none" />
 
-              {/* Geographic hub simulation */}
               <div className="relative z-10 max-w-md mx-auto space-y-4">
                 <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FF0000]/10 border border-[#FF0000]/30 flex items-center justify-center text-[#FF0000] shadow-lg shadow-[#FF0000]/10">
                   <MapPin className="w-7 h-7" />
@@ -354,7 +287,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
                     جاهز للتفعيل الفوري عبر Google Maps API
                   </h5>
                   <p className="text-xs text-neutral-400 mt-1.5 leading-relaxed">
-                    منصة الخرائط مهيأة برمجياً بجميع إحداثيات ومراكز ومكاتب دروفا إكسبرس. بمجرد إدخال مفتاح API سيعمل العرض الفضائي والتفاعلي المباشر.
+                    منصة الخرائط مهيأة برمجياً بجميع إحداثيات ومراكز ومكاتب دروفا إكسبرس المدارة من لوحة التحكم. بمجرد إدخال مفتاح API سيعمل العرض التفاعلي المباشر.
                   </p>
                 </div>
 
@@ -368,11 +301,10 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
                   </button>
                 </div>
 
-                {/* Simulated Pins count preview */}
                 <div className="pt-3 flex items-center justify-center gap-6 text-xs text-neutral-400 border-t border-white/10">
-                  <span>15 مكتب نشط</span>
+                  <span>{openCount} مكتب نشط</span>
                   <span>·</span>
-                  <span>35+ ولاية مغطاة</span>
+                  <span>{settings.NUMBER_OF_WILAYAS || '35+'} ولاية مغطاة</span>
                 </div>
               </div>
             </div>
@@ -383,12 +315,13 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
         <div className="lg:col-span-5 flex flex-col bg-white dark:bg-[#121212] border-t lg:border-t-0 lg:border-l border-neutral-200 dark:border-white/10">
           <div className="p-3.5 bg-neutral-100 dark:bg-[#181818] border-b border-neutral-200 dark:border-white/10 flex items-center justify-between text-xs font-semibold text-neutral-700 dark:text-neutral-300">
             <span>مكاتب ومراكز DROVA Express</span>
-            <span className="text-[#FF0000] font-mono">15 مكتب</span>
+            <span className="text-[#FF0000] font-mono">{agencies.length} مكتب</span>
           </div>
 
           <div className="flex-1 overflow-y-auto max-h-[400px] p-2 space-y-2">
             {filteredAgencies.map((agency) => {
               const isSelected = selectedAgency?.id === agency.id;
+              const safeUrl = sanitizeHttpUrl(agency.mapsUrl);
               return (
                 <div
                   key={agency.id}
@@ -406,9 +339,12 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
                     <div className="font-bold text-xs text-neutral-900 dark:text-white">
                       {language === 'ar' ? agency.nameAr : agency.nameFr}
                     </div>
-                    <span className="font-mono text-[10px] font-bold text-[#FF0000] bg-red-500/10 px-1.5 py-0.5 rounded">
-                      W.{agency.wilayaCode}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {renderStatusIcon(agency.status)}
+                      <span className="font-mono text-[10px] font-bold text-[#FF0000] bg-red-500/10 px-1.5 py-0.5 rounded">
+                        W.{agency.wilayaCode}
+                      </span>
+                    </div>
                   </div>
 
                   <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 flex items-center gap-1.5">
@@ -416,11 +352,26 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
                     <span>{language === 'ar' ? agency.wilayaAr : agency.wilayaFr}</span>
                   </p>
 
+                  {agency.address && (
+                    <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
+                      {agency.address}
+                    </p>
+                  )}
+
+                  {agency.phone && (
+                    <p dir="ltr" className="text-[10px] font-mono text-neutral-600 dark:text-neutral-300 mt-1 flex items-center gap-1">
+                      <Phone className="w-3 h-3 text-[#FF0000] shrink-0" />
+                      <span>{agency.phone}</span>
+                    </p>
+                  )}
+
                   <div className="mt-2.5 pt-2 border-t border-neutral-100 dark:border-white/5 flex items-center justify-between text-[11px] text-neutral-600 dark:text-neutral-400">
-                    <span className="font-mono text-[10px] text-neutral-500">DROVA EXPRESS</span>
-                    {agency.mapsUrl ? (
+                    <span className="font-mono text-[10px] text-neutral-500">
+                      {agency.lat.toFixed(3)}, {agency.lng.toFixed(3)}
+                    </span>
+                    {safeUrl ? (
                       <a
-                        href={agency.mapsUrl}
+                        href={safeUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={(e) => e.stopPropagation()}

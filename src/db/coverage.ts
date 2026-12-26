@@ -1,7 +1,7 @@
 import { db } from './index.ts';
 import { coverageWilayas } from './schema.ts';
-import { eq, asc } from 'drizzle-orm';
-import { ALGERIA_WILAYAS } from '../config/coverage.ts';
+import { asc } from 'drizzle-orm';
+import { ALGERIA_WILAYAS, WilayaStatus } from '../config/coverage.ts';
 
 export interface CoverageWilayaRecord {
   code: string;
@@ -25,11 +25,31 @@ const DEFAULT_COVERAGE_WILAYAS: CoverageWilayaRecord[] = ALGERIA_WILAYAS.map((w)
 
 let hasLoggedCoverageFallback = false;
 
+/**
+ * Returns all 58 Algerian wilayas with DB overrides merged over official defaults,
+ * ensuring partial DB seeding never hides unedited wilayas.
+ */
 export async function getAllCoverageWilayas(): Promise<CoverageWilayaRecord[]> {
   try {
     const rows = await db.select().from(coverageWilayas).orderBy(asc(coverageWilayas.code));
     hasLoggedCoverageFallback = false;
-    return rows.length > 0 ? rows : DEFAULT_COVERAGE_WILAYAS;
+    if (rows.length === 0) {
+      return DEFAULT_COVERAGE_WILAYAS;
+    }
+    const dbMap = new Map(rows.map((r) => [r.code, r]));
+    return DEFAULT_COVERAGE_WILAYAS.map((def) => {
+      const override = dbMap.get(def.code);
+      if (!override) return def;
+      return {
+        code: def.code,
+        nameAr: override.nameAr || def.nameAr,
+        nameFr: override.nameFr || def.nameFr,
+        status: override.status || def.status,
+        agenciesCount: override.agenciesCount ?? def.agenciesCount,
+        homeDelivery: override.homeDelivery ?? def.homeDelivery,
+        stopDesk: override.stopDesk ?? def.stopDesk,
+      };
+    });
   } catch {
     if (!hasLoggedCoverageFallback) {
       hasLoggedCoverageFallback = true;
@@ -41,21 +61,47 @@ export async function getAllCoverageWilayas(): Promise<CoverageWilayaRecord[]> {
 
 export async function updateCoverageWilayaStatus(
   code: string,
-  status: 'ACTIVE' | 'COMING_SOON',
+  status: WilayaStatus,
   agenciesCount?: number,
   homeDelivery?: boolean,
   stopDesk?: boolean
 ) {
+  const paddedCode = code.trim().padStart(2, '0');
+  const baseWilaya = ALGERIA_WILAYAS.find((w) => w.code === paddedCode);
+  if (!baseWilaya) {
+    return null;
+  }
+
   try {
-    const updated = await db.update(coverageWilayas)
-      .set({
+    const existingRows = await db.select().from(coverageWilayas).orderBy(asc(coverageWilayas.code));
+    const existing = existingRows.find((r) => r.code === paddedCode);
+
+    const nextAgencies = agenciesCount !== undefined ? agenciesCount : (existing?.agenciesCount ?? baseWilaya.agencies);
+    const nextHome = homeDelivery !== undefined ? homeDelivery : (existing?.homeDelivery ?? baseWilaya.homeDelivery);
+    const nextDesk = stopDesk !== undefined ? stopDesk : (existing?.stopDesk ?? baseWilaya.stopDesk);
+
+    const updated = await db
+      .insert(coverageWilayas)
+      .values({
+        code: paddedCode,
+        nameAr: baseWilaya.nameAr,
+        nameFr: baseWilaya.nameFr,
         status,
-        ...(agenciesCount !== undefined ? { agenciesCount } : {}),
-        ...(homeDelivery !== undefined ? { homeDelivery } : {}),
-        ...(stopDesk !== undefined ? { stopDesk } : {}),
+        agenciesCount: nextAgencies,
+        homeDelivery: nextHome,
+        stopDesk: nextDesk,
         updatedAt: new Date(),
       })
-      .where(eq(coverageWilayas.code, code))
+      .onConflictDoUpdate({
+        target: coverageWilayas.code,
+        set: {
+          status,
+          ...(agenciesCount !== undefined ? { agenciesCount } : {}),
+          ...(homeDelivery !== undefined ? { homeDelivery } : {}),
+          ...(stopDesk !== undefined ? { stopDesk } : {}),
+          updatedAt: new Date(),
+        },
+      })
       .returning();
 
     return updated[0] || null;

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { useTheme } from '../context/ThemeContext.tsx';
+import { useSiteContent } from '../context/SiteContentContext.tsx';
 import { BrandLogo } from '../components/common/BrandLogo.tsx';
 import { AlgeriaCoverageMap } from '../components/map/AlgeriaCoverageMap.tsx';
 import { TrackingWidget } from '../components/common/TrackingWidget.tsx';
@@ -35,31 +36,16 @@ interface HomeProps {
 export const Home: React.FC<HomeProps> = ({ onNavigate }) => {
   const { t, isRtl, language } = useLanguage();
   const { isDark } = useTheme();
-  const [stats, setStats] = useState({
-    NUMBER_OF_WILAYAS: '35+',
-    NUMBER_OF_AGENCIES: '15',
-    NUMBER_OF_SHIPMENTS: '5000+',
-    NUMBER_OF_PARTNERS: '600+',
-  });
+  const { settings } = useSiteContent();
+  const stats = {
+    NUMBER_OF_WILAYAS: settings.NUMBER_OF_WILAYAS || '35+',
+    NUMBER_OF_AGENCIES: settings.NUMBER_OF_AGENCIES || '15',
+    NUMBER_OF_SHIPMENTS: settings.NUMBER_OF_SHIPMENTS || '5000+',
+    NUMBER_OF_PARTNERS: settings.NUMBER_OF_PARTNERS || '600+',
+  };
+  const ecotrackBaseUrl = settings.ECOTRACK_BASE_URL;
   const [heroTrackingCode, setHeroTrackingCode] = useState('');
   const [lastHeroTrackedUrl, setLastHeroTrackedUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    fetch('/api/settings')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data) {
-          setStats((prev) => ({
-            ...prev,
-            NUMBER_OF_WILAYAS: data.NUMBER_OF_WILAYAS || prev.NUMBER_OF_WILAYAS,
-            NUMBER_OF_AGENCIES: data.NUMBER_OF_AGENCIES || prev.NUMBER_OF_AGENCIES,
-            NUMBER_OF_SHIPMENTS: data.NUMBER_OF_SHIPMENTS || prev.NUMBER_OF_SHIPMENTS,
-            NUMBER_OF_PARTNERS: data.NUMBER_OF_PARTNERS || prev.NUMBER_OF_PARTNERS,
-          }));
-        }
-      })
-      .catch((err) => console.log('Using default configurable stats', err));
-  }, []);
 
   const ArrowIcon = isRtl ? ArrowLeft : ArrowRight;
 
@@ -155,23 +141,35 @@ export const Home: React.FC<HomeProps> = ({ onNavigate }) => {
                       <span className="flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-[#FF0000] animate-ping" />
                         <span className="font-bold text-neutral-900 dark:text-white">
-                          {language === 'ar' ? 'المحور الرئيسي: أفلو (03)' : 'AXE CENTRAL: AFLOU (03)'}
+                          {language === 'ar'
+                            ? settings.HERO_HUB_AR || 'المحور الرئيسي: أفلو (03)'
+                            : settings.HERO_HUB_FR || 'AXE CENTRAL: AFLOU (03)'}
                         </span>
                       </span>
                       <span className="text-[#FF0000] font-bold">
-                        {language === 'ar' ? 'نقل وطني سريع' : 'TRANSIT NATIONAL RAPIDE'}
+                        {language === 'ar'
+                          ? settings.HERO_BADGE_AR || 'نقل وطني سريع'
+                          : settings.HERO_BADGE_FR || 'TRANSIT NATIONAL RAPIDE'}
                       </span>
                     </div>
 
                     {/* Route connection graph with animated logistics transport flow */}
                     <div className="relative z-10 py-2">
                       <div className="flex items-center justify-between px-2 text-xs font-bold text-neutral-900 dark:text-white mb-2 gap-2">
-                        <span>{language === 'ar' ? 'أفلو' : 'AFLOU'}</span>
+                        <span>
+                          {language === 'ar'
+                            ? settings.HERO_ORIGIN_AR || 'أفلو'
+                            : settings.HERO_ORIGIN_FR || 'AFLOU'}
+                        </span>
                         <span className="font-mono text-[#FF0000] text-[10px] animate-pulse shrink-0">
-                          {language === 'ar' ? '35+ ولاية مغطاة' : '35+ WILAYAS'}
+                          {language === 'ar'
+                            ? `${stats.NUMBER_OF_WILAYAS} ولاية مغطاة`
+                            : `${stats.NUMBER_OF_WILAYAS} WILAYAS`}
                         </span>
                         <span className="text-end">
-                          {language === 'ar' ? 'الجزائر · المسيلة · تلمسان' : "ALGER · M'SILA · TLEMCEN"}
+                          {language === 'ar'
+                            ? settings.HERO_ROUTES_AR || 'الجزائر · المسيلة · تلمسان'
+                            : settings.HERO_ROUTES_FR || "ALGER · M'SILA · TLEMCEN"}
                         </span>
                       </div>
                       {/* Visual transport bar */}
@@ -186,7 +184,9 @@ export const Home: React.FC<HomeProps> = ({ onNavigate }) => {
                         <Truck className="w-3.5 h-3.5 text-[#FF0000]" />
                         <span>FLOTTE CONNECTÉE</span>
                       </span>
-                      <span className="font-bold text-emerald-600 dark:text-emerald-400">LIVRAISON 24-48H</span>
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                        {settings.HERO_SLA || 'LIVRAISON 24-48H'}
+                      </span>
                     </div>
                   </div>
 
@@ -207,7 +207,7 @@ export const Home: React.FC<HomeProps> = ({ onNavigate }) => {
                           onNavigate('/tracking');
                           return;
                         }
-                        const url = navigateToEcotrackTracking(clean);
+                        const url = navigateToEcotrackTracking(clean, ecotrackBaseUrl);
                         setLastHeroTrackedUrl(url);
                       }}
                       className="flex gap-2"
@@ -223,10 +223,10 @@ export const Home: React.FC<HomeProps> = ({ onNavigate }) => {
                       />
                       {heroTrackingCode.trim() ? (
                         <a
-                          href={getEcotrackTrackingUrl(heroTrackingCode.trim())}
+                          href={getEcotrackTrackingUrl(heroTrackingCode.trim(), ecotrackBaseUrl)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          onClick={() => setLastHeroTrackedUrl(getEcotrackTrackingUrl(heroTrackingCode.trim()))}
+                          onClick={() => setLastHeroTrackedUrl(getEcotrackTrackingUrl(heroTrackingCode.trim(), ecotrackBaseUrl))}
                           className="px-5 py-2.5 bg-[#FF0000] hover:bg-[#e00000] text-white text-xs font-bold uppercase rounded-xl transition-all cursor-pointer shrink-0 shadow-md hover:scale-[1.02] flex items-center gap-1.5"
                         >
                           <span>{language === 'ar' ? 'تتبع طلبيتك' : 'Suivre'}</span>

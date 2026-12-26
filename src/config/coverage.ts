@@ -1,9 +1,11 @@
+export type WilayaStatus = 'ACTIVE' | 'COMING_SOON' | 'INACTIVE';
+
 export interface WilayaData {
   code: string;
   nameAr: string;
   nameFr: string;
   region: 'Centre' | 'Est' | 'Ouest' | 'Sud';
-  status: 'ACTIVE' | 'COMING_SOON';
+  status: WilayaStatus;
   agencies: number;
   homeDelivery: boolean;
   stopDesk: boolean;

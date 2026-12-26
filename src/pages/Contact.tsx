@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
+import { useSiteContent } from '../context/SiteContentContext.tsx';
 import { validateContactSubmission } from '../utils/validation.ts';
+import { postJsonWithRetry, getFormSubmitErrorMessage } from '../utils/api.ts';
 import { ScrollReveal } from '../components/common/ScrollReveal.tsx';
 import { Mail, Phone, MapPin, Clock, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft } from 'lucide-react';
 
@@ -9,7 +11,8 @@ interface ContactProps {
 }
 
 export const Contact: React.FC<ContactProps> = ({ onNavigate }) => {
-  const { t, isRtl } = useLanguage();
+  const { t, isRtl, language } = useLanguage();
+  const { settings } = useSiteContent();
   const ArrowIcon = isRtl ? ArrowLeft : ArrowRight;
 
   const [formData, setFormData] = useState({
@@ -49,27 +52,19 @@ export const Contact: React.FC<ContactProps> = ({ onNavigate }) => {
 
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/contact', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
-      });
+      const result = await postJsonWithRetry('/api/contact', formData);
 
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.errors) {
-          setErrors(data.errors);
+      if (!result.ok) {
+        if (result.data?.errors) {
+          setErrors(result.data.errors);
         } else {
-          setServerError(data.error || 'Erreur lors de l’envoi de votre message.');
+          setServerError(getFormSubmitErrorMessage(result, language));
         }
         return;
       }
 
       setIsSuccess(true);
       setFormData({ name: '', phone: '', email: '', subject: '', message: '' });
-    } catch (err) {
-      console.error('Contact submission error:', err);
-      setServerError('Une erreur réseau est survenue. Veuillez réessayer plus tard.');
     } finally {
       setIsSubmitting(false);
     }
@@ -108,8 +103,8 @@ export const Contact: React.FC<ContactProps> = ({ onNavigate }) => {
                     <div className="text-neutral-500 font-mono uppercase text-[10px] mb-0.5">
                       {t.contact.hqTitle}
                     </div>
-                    <div className="text-neutral-900 dark:text-white font-semibold">
-                      {t.contact.hqAddress}
+                    <div dir="ltr" className="text-neutral-900 dark:text-white font-semibold">
+                      {settings.HEADQUARTERS || t.contact.hqAddress}
                     </div>
                   </div>
                 </div>
@@ -121,7 +116,7 @@ export const Contact: React.FC<ContactProps> = ({ onNavigate }) => {
                       Ligne téléphonique
                     </div>
                     <div dir="ltr" className="text-neutral-900 dark:text-white font-mono font-semibold leading-relaxed">
-                      0564 91 34 40 / 0564 91 34 41 / 0564 91 34 42 / 0564 91 34 43 / 0564 91 34 44
+                      {settings.SUPPORT_PHONE || '0564 91 34 40 / 0564 91 34 41 / 0564 91 34 42 / 0564 91 34 43 / 0564 91 34 44'}
                     </div>
                   </div>
                 </div>
@@ -133,7 +128,7 @@ export const Contact: React.FC<ContactProps> = ({ onNavigate }) => {
                       Courrier électronique
                     </div>
                     <div className="text-neutral-900 dark:text-white font-mono font-semibold">
-                      contact@drovaexpress.com
+                      {settings.SUPPORT_EMAIL || 'contact@drovaexpress.com'}
                     </div>
                   </div>
                 </div>
@@ -145,10 +140,60 @@ export const Contact: React.FC<ContactProps> = ({ onNavigate }) => {
                       Horaires d’assistance
                     </div>
                     <div className="text-neutral-900 dark:text-white">
-                      Du Samedi au Jeudi : 08h30 – 17h00
+                      {settings.WORKING_HOURS || 'Du Samedi au Jeudi : 08h30 – 17h00'}
                     </div>
                   </div>
                 </div>
+              </div>
+            </div>
+
+            {/* Regional Reclamation Service Box */}
+            <div className="bg-neutral-50 dark:bg-[#141414] border border-[#FF0000]/25 rounded-2xl p-6 space-y-4 shadow-xl">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-neutral-950 dark:text-white flex items-center gap-2">
+                  <Phone className="w-4 h-4 text-[#FF0000]" />
+                  <span>
+                    {language === 'ar'
+                      ? 'مصلحة الشكاوى حسب الجهة'
+                      : 'Service Réclamation par Région'}
+                  </span>
+                </h3>
+                <span className="text-[10px] font-mono font-bold text-[#FF0000] uppercase">
+                  RÉCLAMATION
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {[
+                  {
+                    id: 'east',
+                    label: language === 'ar' ? 'الشرق (Est)' : 'Est (الشرق)',
+                    phone: settings.RECLAMATION_PHONE_EAST || '0564 91 34 38',
+                  },
+                  {
+                    id: 'center-south',
+                    label: language === 'ar' ? 'الوسط والجنوب (Centre & Sud)' : 'Centre & Sud (الوسط والجنوب)',
+                    phone: settings.RECLAMATION_PHONE_CENTER_SOUTH || '0564 91 34 41',
+                  },
+                  {
+                    id: 'west',
+                    label: language === 'ar' ? 'الغرب (Ouest)' : 'Ouest (الغرب)',
+                    phone: settings.RECLAMATION_PHONE_WEST || '0564 91 34 43',
+                  },
+                ].map((reg) => (
+                  <a
+                    key={reg.id}
+                    href={`tel:${reg.phone.replace(/[^\d+]/g, '')}`}
+                    className="flex items-center justify-between gap-3 p-3 bg-white dark:bg-[#181818] border border-neutral-200 dark:border-white/5 hover:border-[#FF0000]/60 rounded-xl transition-colors"
+                  >
+                    <span className="text-xs font-bold text-neutral-900 dark:text-white">
+                      {reg.label}
+                    </span>
+                    <span dir="ltr" className="text-xs font-mono font-black text-[#FF0000]">
+                      {reg.phone}
+                    </span>
+                  </a>
+                ))}
               </div>
             </div>
 

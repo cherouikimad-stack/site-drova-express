@@ -1,5 +1,6 @@
 import React from 'react';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
+import { useSiteContent } from '../context/SiteContentContext.tsx';
 import { ShippingCalculator } from '../components/common/ShippingCalculator.tsx';
 import { ScrollReveal } from '../components/common/ScrollReveal.tsx';
 import {
@@ -25,7 +26,32 @@ interface ServicesProps {
 
 export const Services: React.FC<ServicesProps> = ({ onNavigate }) => {
   const { t, isRtl, language } = useLanguage();
+  const { settings } = useSiteContent();
   const ArrowIcon = isRtl ? ArrowLeft : ArrowRight;
+  const supportPhone = settings.SUPPORT_PHONE || '0564 91 34 40 / 0564 91 34 41 / 0564 91 34 42 / 0564 91 34 43 / 0564 91 34 44';
+  const whatsappSupport = settings.WHATSAPP_SUPPORT || '+213 564 91 34 40';
+  const reclamationEmail = settings.RECLAMATION_EMAIL || 'reclamation@drovaexpress.com';
+  const workingHours = settings.WORKING_HOURS || 'Du Samedi au Jeudi : 08h30 – 17h00';
+  const reclamationRegions = [
+    {
+      id: 'east',
+      label: language === 'ar' ? 'الشرق' : 'Est',
+      sub: language === 'ar' ? 'Est' : 'الشرق',
+      phone: settings.RECLAMATION_PHONE_EAST || '0564 91 34 38',
+    },
+    {
+      id: 'center-south',
+      label: language === 'ar' ? 'الوسط والجنوب' : 'Centre & Sud',
+      sub: language === 'ar' ? 'Centre & Sud' : 'الوسط والجنوب',
+      phone: settings.RECLAMATION_PHONE_CENTER_SOUTH || '0564 91 34 41',
+    },
+    {
+      id: 'west',
+      label: language === 'ar' ? 'الغرب' : 'Ouest',
+      sub: language === 'ar' ? 'Ouest' : 'الغرب',
+      phone: settings.RECLAMATION_PHONE_WEST || '0564 91 34 43',
+    },
+  ];
 
   const servicesList = [
     {
@@ -122,10 +148,11 @@ export const Services: React.FC<ServicesProps> = ({ onNavigate }) => {
         : 'Cellule dédiée au traitement prioritaire des réclamations colis, retards de livraison, avaries et litiges financiers.',
       icon: Headphones,
       features: [
-        'Hotline Réclamations: 0564 91 34 40 / 0564 91 34 41 / 0564 91 34 42 / 0564 91 34 43 / 0564 91 34 44',
-        'Email officiel: reclamation@drovaexpress.com',
-        'WhatsApp Support & Litiges: +213 564 91 34 40',
-        'Prise en charge et réponse sous 24h ouvrées',
+        `${language === 'ar' ? 'الشكاوى - الشرق' : 'Réclamation Est'}: ${reclamationRegions[0].phone}`,
+        `${language === 'ar' ? 'الشكاوى - الوسط والجنوب' : 'Réclamation Centre & Sud'}: ${reclamationRegions[1].phone}`,
+        `${language === 'ar' ? 'الشكاوى - الغرب' : 'Réclamation Ouest'}: ${reclamationRegions[2].phone}`,
+        `Email officiel: ${reclamationEmail}`,
+        `WhatsApp Support & Litiges: ${whatsappSupport}`,
       ],
     },
   ];
@@ -216,15 +243,48 @@ export const Services: React.FC<ServicesProps> = ({ onNavigate }) => {
                     : 'Un litige sur un colis, un retard de livraison ou une question relative à vos encaissements COD ? Notre équipe réclamations vous répond en priorité.'}
                 </p>
 
+                {/* Regional Reclamation Lines: East / Center & South / West */}
+                <div className="pt-4 space-y-2.5">
+                  <div className="text-[11px] font-bold uppercase font-mono text-[#FF0000] flex items-center gap-1.5">
+                    <PhoneCall className="w-3.5 h-3.5" />
+                    <span>
+                      {language === 'ar'
+                        ? 'أرقام مصلحة الشكاوى حسب الجهة (Service Réclamation)'
+                        : 'Lignes Réclamations par Région'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {reclamationRegions.map((reg) => (
+                      <a
+                        key={reg.id}
+                        href={`tel:${reg.phone.replace(/[^\d+]/g, '')}`}
+                        className="p-3.5 bg-white dark:bg-[#1E1E1E] border border-neutral-200 dark:border-white/10 hover:border-[#FF0000]/60 rounded-xl transition-colors block group"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-xs font-bold text-neutral-900 dark:text-white group-hover:text-[#FF0000] transition-colors">
+                            {reg.label}
+                          </span>
+                          <span className="text-[10px] font-mono text-neutral-400">
+                            {reg.sub}
+                          </span>
+                        </div>
+                        <div dir="ltr" className="text-sm font-mono font-black text-[#FF0000] tracking-wide">
+                          {reg.phone}
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+
                 {/* Direct Contacts Row */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div className="p-3 bg-white dark:bg-[#1E1E1E] border border-neutral-200 dark:border-white/10 rounded-xl">
-                    <div className="flex items-center gap-2 text-[#FF0000] mb-1">
-                      <PhoneCall className="w-4 h-4" />
-                      <span className="text-[11px] font-bold uppercase font-mono">Hotline Réclamations</span>
+                    <div className="flex items-center gap-2 text-neutral-500 dark:text-neutral-400 mb-1">
+                      <PhoneCall className="w-4 h-4 text-[#FF0000]" />
+                      <span className="text-[11px] font-bold uppercase font-mono">Standard Support</span>
                     </div>
                     <div dir="ltr" className="text-xs font-mono font-bold text-neutral-900 dark:text-white leading-relaxed">
-                      0564 91 34 40 / 0564 91 34 41 / 0564 91 34 42 / 0564 91 34 43 / 0564 91 34 44
+                      {supportPhone}
                     </div>
                   </div>
 
@@ -234,7 +294,7 @@ export const Services: React.FC<ServicesProps> = ({ onNavigate }) => {
                       <span className="text-[11px] font-bold uppercase font-mono">WhatsApp Support</span>
                     </div>
                     <div dir="ltr" className="text-xs font-mono font-bold text-neutral-900 dark:text-white">
-                      +213 564 91 34 40
+                      {whatsappSupport}
                     </div>
                   </div>
 
@@ -244,7 +304,7 @@ export const Services: React.FC<ServicesProps> = ({ onNavigate }) => {
                       <span className="text-[11px] font-bold uppercase font-mono">Email Officiel</span>
                     </div>
                     <div className="text-xs font-mono font-bold text-neutral-900 dark:text-white truncate">
-                      reclamation@drovaexpress.com
+                      {reclamationEmail}
                     </div>
                   </div>
                 </div>
@@ -259,7 +319,7 @@ export const Services: React.FC<ServicesProps> = ({ onNavigate }) => {
                   <span>{language === 'ar' ? 'إرسال شكوى أو استفسار' : 'Déposer une réclamation'}</span>
                 </button>
                 <div className="text-center text-[11px] text-neutral-500 font-mono">
-                  {language === 'ar' ? 'أوقات العمل: 08:30 إلى 17:00 (السبت - الخميس)' : 'Horaires: 08h30 - 17h00 (Sam - Jeu)'}
+                  {workingHours}
                 </div>
               </div>
             </div>

@@ -1,4 +1,4 @@
-import { db } from './index.ts';
+import { db, withDbRetry } from './index.ts';
 import { contactSubmissions } from './schema.ts';
 import { eq, desc } from 'drizzle-orm';
 
@@ -12,16 +12,18 @@ export interface NewContactSubmission {
 
 export async function createContactSubmission(data: NewContactSubmission) {
   try {
-    const inserted = await db.insert(contactSubmissions)
-      .values({
-        name: data.name.trim(),
-        phone: data.phone.trim(),
-        email: data.email ? data.email.trim() : null,
-        subject: data.subject.trim(),
-        message: data.message.trim(),
-        status: 'NEW',
-      })
-      .returning();
+    const inserted = await withDbRetry(() =>
+      db.insert(contactSubmissions)
+        .values({
+          name: data.name.trim(),
+          phone: data.phone.trim(),
+          email: data.email ? data.email.trim() : null,
+          subject: data.subject.trim(),
+          message: data.message.trim(),
+          status: 'NEW',
+        })
+        .returning()
+    );
 
     return inserted[0];
   } catch (error) {
@@ -32,10 +34,12 @@ export async function createContactSubmission(data: NewContactSubmission) {
 
 export async function getContactSubmissions(limit = 100) {
   try {
-    return await db.select()
-      .from(contactSubmissions)
-      .orderBy(desc(contactSubmissions.createdAt))
-      .limit(limit);
+    return await withDbRetry(() =>
+      db.select()
+        .from(contactSubmissions)
+        .orderBy(desc(contactSubmissions.createdAt))
+        .limit(limit)
+    );
   } catch (error) {
     console.error('Database query failed for contact submissions.');
     throw new Error('Database query failed for contact messages', { cause: error });

@@ -1,8 +1,10 @@
-import React, { useState, useMemo } from 'react';
-import { ALGERIA_WILAYAS, WilayaData } from '../../config/coverage.ts';
+import React, { useState, useMemo, useEffect } from 'react';
+import { WilayaData, WilayaStatus } from '../../config/coverage.ts';
+import { sanitizeHttpUrl } from '../../config/agencies.ts';
+import { useSiteContent } from '../../context/SiteContentContext.tsx';
 import { useLanguage } from '../../i18n/LanguageContext.tsx';
 import { useTheme } from '../../context/ThemeContext.tsx';
-import { GoogleMapsView, DROVA_AGENCIES } from './GoogleMapsView.tsx';
+import { GoogleMapsView } from './GoogleMapsView.tsx';
 import { AlgeriaVectorSvgMap } from './AlgeriaVectorSvgMap.tsx';
 import {
   Search,
@@ -10,6 +12,7 @@ import {
   Building,
   CheckCircle2,
   Clock,
+  XCircle,
   Map as MapIcon,
   Layers,
   Compass,
@@ -29,16 +32,26 @@ export const AlgeriaCoverageMap: React.FC<AlgeriaCoverageMapProps> = ({
 }) => {
   const { t, isRtl, language } = useLanguage();
   const { isDark } = useTheme();
+  const { wilayas, agencies, settings } = useSiteContent();
   const [activeTab, setActiveTab] = useState<'VECTOR_MAP' | 'GOOGLE_MAPS'>('VECTOR_MAP');
   const [selectedRegion, setSelectedRegion] = useState<MacroRegion>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'ALL' | 'ACTIVE' | 'COMING_SOON'>('ALL');
-  const [selectedWilaya, setSelectedWilaya] = useState<WilayaData>(
-    ALGERIA_WILAYAS.find((w) => w.code === '16') || ALGERIA_WILAYAS[0]
+  const [filterStatus, setFilterStatus] = useState<'ALL' | WilayaStatus>('ALL');
+  const [selectedWilayaCode, setSelectedWilayaCode] = useState<string>('16');
+
+  const selectedWilaya = useMemo(
+    () => wilayas.find((w) => w.code === selectedWilayaCode) || wilayas[0],
+    [wilayas, selectedWilayaCode]
   );
 
+  useEffect(() => {
+    if (wilayas.length > 0 && !wilayas.some((w) => w.code === selectedWilayaCode)) {
+      setSelectedWilayaCode(wilayas[0].code);
+    }
+  }, [wilayas, selectedWilayaCode]);
+
   const filteredWilayas = useMemo(() => {
-    return ALGERIA_WILAYAS.filter((w) => {
+    return wilayas.filter((w) => {
       const matchesSearch =
         w.code.includes(searchTerm) ||
         w.nameAr.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -47,16 +60,18 @@ export const AlgeriaCoverageMap: React.FC<AlgeriaCoverageMapProps> = ({
       const matchesRegion = selectedRegion === 'ALL' || w.region === selectedRegion;
       return matchesSearch && matchesStatus && matchesRegion;
     });
-  }, [searchTerm, filterStatus, selectedRegion]);
+  }, [wilayas, searchTerm, filterStatus, selectedRegion]);
 
-  const activeCount = useMemo(() => ALGERIA_WILAYAS.filter((w) => w.status === 'ACTIVE').length, []);
+  const activeCount = useMemo(() => wilayas.filter((w) => w.status === 'ACTIVE').length, [wilayas]);
   const selectedWilayaOffices = useMemo(
-    () => DROVA_AGENCIES.filter((a) => a.wilayaCode === selectedWilaya?.code),
-    [selectedWilaya]
+    () => agencies.filter((a) => a.wilayaCode === selectedWilaya?.code),
+    [agencies, selectedWilaya]
   );
 
+  const openAgenciesCount = useMemo(() => agencies.filter((a) => a.status === 'OPEN').length, [agencies]);
+
   const handleWilayaClick = (w: WilayaData) => {
-    setSelectedWilaya(w);
+    setSelectedWilayaCode(w.code);
     if (onSelectWilaya) {
       onSelectWilaya(w);
     }
@@ -90,7 +105,7 @@ export const AlgeriaCoverageMap: React.FC<AlgeriaCoverageMapProps> = ({
               <div className="w-px h-3 bg-neutral-200 dark:bg-white/10" />
               <div>
                 <span className="text-neutral-500">Agences: </span>
-                <span className="font-bold text-[#FF0000]">15</span>
+                <span className="font-bold text-[#FF0000]">{settings.NUMBER_OF_AGENCIES || openAgenciesCount}</span>
               </div>
             </div>
 
@@ -176,14 +191,16 @@ export const AlgeriaCoverageMap: React.FC<AlgeriaCoverageMapProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-1 bg-white dark:bg-[#0C0C0C] p-1 rounded-xl border border-neutral-300 dark:border-white/10 shrink-0 shadow-2xs">
-                {(['ALL', 'ACTIVE', 'COMING_SOON'] as const).map((filter) => {
+              <div className="flex flex-wrap items-center gap-1 bg-white dark:bg-[#0C0C0C] p-1 rounded-xl border border-neutral-300 dark:border-white/10 shrink-0 shadow-2xs">
+                {(['ALL', 'ACTIVE', 'COMING_SOON', 'INACTIVE'] as const).map((filter) => {
                   const label =
                     filter === 'ALL'
                       ? t.coverage.allFilter
                       : filter === 'ACTIVE'
                       ? t.coverage.activeFilter
-                      : t.coverage.comingSoonFilter;
+                      : filter === 'COMING_SOON'
+                      ? t.coverage.comingSoonFilter
+                      : language === 'ar' ? 'غير متاحة' : 'Indisponible';
                   return (
                     <button
                       key={filter}
@@ -257,12 +274,16 @@ export const AlgeriaCoverageMap: React.FC<AlgeriaCoverageMapProps> = ({
                       className={`text-[10px] font-bold px-2 py-0.5 rounded ${
                         selectedWilaya.status === 'ACTIVE'
                           ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                          : selectedWilaya.status === 'COMING_SOON'
+                          ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30'
                           : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
                       }`}
                     >
                       {selectedWilaya.status === 'ACTIVE'
                         ? t.coverage.activeStatus
-                        : t.coverage.comingSoonStatus}
+                        : selectedWilaya.status === 'COMING_SOON'
+                        ? t.coverage.comingSoonStatus
+                        : language === 'ar' ? 'غير متوفرة حالياً' : 'Non disponible'}
                     </span>
                   </div>
 
@@ -298,27 +319,39 @@ export const AlgeriaCoverageMap: React.FC<AlgeriaCoverageMapProps> = ({
 
                   {selectedWilayaOffices.length > 0 && (
                     <div className="mt-2.5 pt-2 border-t border-neutral-200 dark:border-white/10 space-y-1.5">
-                      {selectedWilayaOffices.map((office) => (
-                        <div
-                          key={office.id}
-                          className="flex items-center justify-between gap-2 text-xs bg-neutral-50 dark:bg-[#1C1C1C] px-2.5 py-1.5 rounded-lg"
-                        >
-                          <span className="font-semibold text-neutral-900 dark:text-white">
-                            {language === 'ar' ? office.nameAr : office.nameFr}
-                          </span>
-                          {office.mapsUrl && (
-                            <a
-                              href={office.mapsUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FF0000] hover:underline shrink-0"
-                            >
-                              <span>Maps</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
-                        </div>
-                      ))}
+                      {selectedWilayaOffices.map((office) => {
+                        const safeUrl = sanitizeHttpUrl(office.mapsUrl);
+                        return (
+                          <div
+                            key={office.id}
+                            className="flex items-center justify-between gap-2 text-xs bg-neutral-50 dark:bg-[#1C1C1C] px-2.5 py-1.5 rounded-lg"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-semibold text-neutral-900 dark:text-white block truncate">
+                                {language === 'ar' ? office.nameAr : office.nameFr}
+                              </span>
+                              <span className="text-[10px] text-neutral-500">
+                                {office.status === 'OPEN'
+                                  ? language === 'ar' ? 'مفتوح' : 'Ouvert'
+                                  : office.status === 'COMING_SOON'
+                                  ? language === 'ar' ? 'قريباً' : 'Bientôt'
+                                  : language === 'ar' ? 'غير متاح' : 'Indisponible'}
+                              </span>
+                            </div>
+                            {safeUrl && (
+                              <a
+                                href={safeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FF0000] hover:underline shrink-0"
+                              >
+                                <span>Maps</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -386,10 +419,15 @@ export const AlgeriaCoverageMap: React.FC<AlgeriaCoverageMapProps> = ({
                             <CheckCircle2 className="w-3 h-3" />
                             <span>{t.coverage.activeFilter}</span>
                           </span>
-                        ) : (
-                          <span className="inline-flex items-center text-[10px] text-neutral-500 dark:text-neutral-400 gap-1 bg-neutral-200 dark:bg-neutral-900 px-2 py-0.5 rounded border border-neutral-300 dark:border-white/5">
+                        ) : w.status === 'COMING_SOON' ? (
+                          <span className="inline-flex items-center text-[10px] font-bold text-amber-600 dark:text-amber-400 gap-1 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
                             <Clock className="w-3 h-3" />
                             <span>{t.coverage.comingSoonFilter}</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center text-[10px] text-neutral-500 dark:text-neutral-400 gap-1 bg-neutral-200 dark:bg-neutral-900 px-2 py-0.5 rounded border border-neutral-300 dark:border-white/5">
+                            <XCircle className="w-3 h-3" />
+                            <span>{language === 'ar' ? 'غير متاحة' : 'Indisponible'}</span>
                           </span>
                         )}
                       </div>

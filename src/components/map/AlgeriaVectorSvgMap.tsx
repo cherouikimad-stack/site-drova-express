@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ALGERIA_SVG_WILAYAS, ALGERIA_SVG_VIEWBOX, WilayaSvgItem } from './algeriaSvgPaths.ts';
-import { ALGERIA_WILAYAS, WilayaData } from '../../config/coverage.ts';
+import { WilayaData, WilayaStatus } from '../../config/coverage.ts';
+import { useSiteContent } from '../../context/SiteContentContext.tsx';
 import { useLanguage } from '../../i18n/LanguageContext.tsx';
 import { useTheme } from '../../context/ThemeContext.tsx';
 
@@ -9,7 +10,7 @@ interface AlgeriaVectorSvgMapProps {
   onSelectWilaya: (wilaya: WilayaData) => void;
   selectedRegion?: 'ALL' | 'Centre' | 'Est' | 'Ouest' | 'Sud';
   searchTerm?: string;
-  filterStatus?: 'ALL' | 'ACTIVE' | 'COMING_SOON';
+  filterStatus?: 'ALL' | WilayaStatus;
 }
 
 export const AlgeriaVectorSvgMap: React.FC<AlgeriaVectorSvgMapProps> = ({
@@ -21,6 +22,7 @@ export const AlgeriaVectorSvgMap: React.FC<AlgeriaVectorSvgMapProps> = ({
 }) => {
   const { language, isRtl } = useLanguage();
   const { isDark } = useTheme();
+  const { wilayas } = useSiteContent();
   const [hoveredWilaya, setHoveredWilaya] = useState<{
     svgItem: WilayaSvgItem;
     wilayaData: WilayaData | undefined;
@@ -28,14 +30,14 @@ export const AlgeriaVectorSvgMap: React.FC<AlgeriaVectorSvgMapProps> = ({
     y: number;
   } | null>(null);
 
-  // Quick lookup dictionary from code to coverage data
+  // Quick lookup dictionary from code to live coverage data
   const coverageMap = React.useMemo(() => {
     const map = new Map<string, WilayaData>();
-    ALGERIA_WILAYAS.forEach((w) => {
+    wilayas.forEach((w) => {
       map.set(w.code, w);
     });
     return map;
-  }, []);
+  }, [wilayas]);
 
   const handleMouseEnter = (item: WilayaSvgItem, e: React.MouseEvent<SVGElement>) => {
     const wData = coverageMap.get(item.code);
@@ -103,9 +105,7 @@ export const AlgeriaVectorSvgMap: React.FC<AlgeriaVectorSvgMapProps> = ({
               // Check filter states
               const matchesRegion = selectedRegion === 'ALL' || wData?.region === selectedRegion;
               const matchesStatus =
-                filterStatus === 'ALL' ||
-                (filterStatus === 'ACTIVE' && wData?.status === 'ACTIVE') ||
-                (filterStatus === 'COMING_SOON' && wData?.status === 'COMING_SOON');
+                filterStatus === 'ALL' || wData?.status === filterStatus;
               const matchesSearch =
                 !searchTerm.trim() ||
                 item.code.includes(searchTerm) ||
@@ -124,8 +124,10 @@ export const AlgeriaVectorSvgMap: React.FC<AlgeriaVectorSvgMapProps> = ({
                 fillColor = '#FF2222';
               } else if (isDimmed) {
                 fillColor = isDark ? '#141414' : '#E5E7EB';
+              } else if (wData?.status === 'INACTIVE') {
+                fillColor = isDark ? '#181818' : '#E2E8F0';
               } else if (wData?.status === 'COMING_SOON') {
-                fillColor = isDark ? '#1E1E1E' : '#CBD5E1';
+                fillColor = isDark ? '#3B2F12' : '#FDE68A';
               } else {
                 // Active wilayas
                 fillColor = isDark ? '#262626' : '#1F2937';
@@ -187,8 +189,20 @@ export const AlgeriaVectorSvgMap: React.FC<AlgeriaVectorSvgMapProps> = ({
             <div className="flex items-center gap-2 text-[10px] text-neutral-300 mt-0.5">
               <span>المنطقة: {hoveredWilaya.wilayaData?.region || 'DZ'}</span>
               <span>•</span>
-              <span className={hoveredWilaya.wilayaData?.status === 'ACTIVE' ? 'text-emerald-400 font-bold' : 'text-amber-400'}>
-                {hoveredWilaya.wilayaData?.status === 'ACTIVE' ? 'مغطاة' : 'قيد التوسع'}
+              <span
+                className={
+                  hoveredWilaya.wilayaData?.status === 'ACTIVE'
+                    ? 'text-emerald-400 font-bold'
+                    : hoveredWilaya.wilayaData?.status === 'COMING_SOON'
+                    ? 'text-amber-400 font-bold'
+                    : 'text-neutral-400 font-bold'
+                }
+              >
+                {hoveredWilaya.wilayaData?.status === 'ACTIVE'
+                  ? 'مغطاة'
+                  : hoveredWilaya.wilayaData?.status === 'COMING_SOON'
+                  ? 'قريباً'
+                  : 'غير متاحة حالياً'}
               </span>
               {hoveredWilaya.wilayaData?.agencies && hoveredWilaya.wilayaData.agencies > 0 ? (
                 <>

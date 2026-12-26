@@ -17,6 +17,13 @@ import {
 import {
   getWebsiteSettings,
   updateWebsiteSetting,
+  updateWebsiteSettingsBulk,
+  getAgencies,
+  saveAgencies,
+  getTariffs,
+  saveTariffs,
+  AGENCIES_SETTING_KEY,
+  TARIFFS_SETTING_KEY,
 } from './src/db/settings.ts';
 import {
   getAllCoverageWilayas,
@@ -36,7 +43,8 @@ import {
   searchAlgerianCommunes,
   ALGERIA_LOGISTICS_HUBS,
 } from './src/services/publicApisService.ts';
-import { ALGERIA_WILAYAS } from './src/config/coverage.ts';
+import { ALGERIA_WILAYAS, WilayaStatus } from './src/config/coverage.ts';
+import { isValidAgencyStatus, sanitizeHttpUrl } from './src/config/agencies.ts';
 
 dotenv.config();
 
@@ -46,15 +54,18 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
-app.use(express.json());
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
 
 // In-memory rate limiting to prevent spam and form abuse
 const submissionRateMap = new Map<string, { count: number; resetTime: number }>();
 const RATE_LIMIT_WINDOW = 60 * 1000; // 1 minute
-const MAX_SUBMISSIONS_PER_WINDOW = 5;
+const MAX_SUBMISSIONS_PER_WINDOW = 10;
 
 function rateLimiter(req: Request, res: Response, next: () => void) {
-  const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || 'unknown';
+  const forwarded = req.headers['x-forwarded-for'];
+  const rawIp = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const clientIp = (rawIp ? rawIp.split(',')[0].trim() : '') || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const entry = submissionRateMap.get(clientIp);
 
@@ -81,10 +92,38 @@ function rateLimiter(req: Request, res: Response, next: () => void) {
 app.get('/api/settings', async (_req: Request, res: Response) => {
   try {
     const settings = await getWebsiteSettings();
-    res.json(settings);
+    const publicSettings: Record<string, string> = {};
+    for (const [k, v] of Object.entries(settings)) {
+      if (!k.startsWith('GOOGLE_SHEET_') && k !== AGENCIES_SETTING_KEY && k !== TARIFFS_SETTING_KEY) {
+        publicSettings[k] = v;
+      }
+    }
+    res.json(publicSettings);
   } catch (error) {
     console.error('Failed to get settings:', error);
     res.status(500).json({ error: 'Failed to retrieve website settings' });
+  }
+});
+
+// Public DROVA Express offices & map markers
+app.get('/api/agencies', async (_req: Request, res: Response) => {
+  try {
+    const agencies = await getAgencies();
+    res.json(agencies);
+  } catch (error) {
+    console.error('Failed to get agencies:', error);
+    res.status(500).json({ error: 'Failed to retrieve agencies' });
+  }
+});
+
+// Public DROVA Express shipping tariffs matrix
+app.get('/api/tariffs', async (_req: Request, res: Response) => {
+  try {
+    const tariffs = await getTariffs();
+    res.json(tariffs);
+  } catch (error) {
+    console.error('Failed to get tariffs:', error);
+    res.status(500).json({ error: 'Failed to retrieve tariffs' });
   }
 });
 
@@ -310,25 +349,37 @@ app.get('/api/public/geo-detect', async (req: Request, res: Response) => {
 // ----------------------------------------------------
 
 // V1: List all 58 Wilayas with agency counts & delivery options
-app.get('/api/v1/coverage/wilayas', (_req: Request, res: Response) => {
-  res.json({
-    version: '1.0',
-    totalWilayas: ALGERIA_WILAYAS.length,
-    activeWilayas: ALGERIA_WILAYAS.filter((w) => w.status === 'ACTIVE').length,
-    wilayas: ALGERIA_WILAYAS.map((w) => ({
-      code: w.code,
-      nameAr: w.nameAr,
-      nameFr: w.nameFr,
-      region: w.region,
-      status: w.status,
-      agenciesCount: w.agencies,
-      services: {
-        homeDelivery: w.homeDelivery,
-        stopDesk: w.stopDesk,
-      },
-      standardLeadTimeHours: w.region === 'Sud' ? '48h - 72h' : '24h - 48h',
-    })),
-  });
+app.get('/api/v1/coverage/wilayas', async (_req: Request, res: Response) => {
+  try {
+    const liveWilayas = await getAllCoverageWilayas();
+    const liveMap = new Map(liveWilayas.map((w) => [w.code, w]));
+    const merged = ALGERIA_WILAYAS.map((base) => {
+      const ov = liveMap.get(base.code);
+      return {
+        code: base.code,
+        nameAr: ov?.nameAr || base.nameAr,
+        nameFr: ov?.nameFr || base.nameFr,
+        region: base.region,
+        status: ov?.status || base.status,
+        agenciesCount: ov?.agenciesCount ?? base.agencies,
+        services: {
+          homeDelivery: ov?.homeDelivery ?? base.homeDelivery,
+          stopDesk: ov?.stopDesk ?? base.stopDesk,
+        },
+        standardLeadTimeHours: base.region === 'Sud' ? '48h - 72h' : '24h - 48h',
+      };
+    });
+
+    res.json({
+      version: '1.0',
+      totalWilayas: merged.length,
+      activeWilayas: merged.filter((w) => w.status === 'ACTIVE').length,
+      wilayas: merged,
+    });
+  } catch (error) {
+    console.error('Failed to load v1 coverage:', error);
+    res.status(500).json({ error: 'Failed to retrieve coverage' });
+  }
 });
 
 // V1: Public Shipment Tracking Endpoint
@@ -574,14 +625,38 @@ app.patch('/api/admin/contacts/:id', requireAuth, async (req: Request, res: Resp
   }
 });
 
-// Admin: Update website settings
+// Admin: Get all website settings (including private Google Sheet link)
+app.get('/api/admin/settings', requireAuth, async (_req: Request, res: Response) => {
+  try {
+    const settings = await getWebsiteSettings();
+    res.json(settings);
+  } catch (error) {
+    console.error('Failed to get admin settings:', error instanceof Error ? error.message : 'Unknown error');
+    res.status(500).json({ error: 'Failed to retrieve settings' });
+  }
+});
+
+// Admin: Update website setting (single key)
 app.patch('/api/admin/settings', requireAuth, async (req: Request, res: Response) => {
   try {
     const { key, value } = req.body;
-    if (!key || typeof value !== 'string') {
-      return res.status(400).json({ error: 'Key and value string required' });
+    if (!key || typeof key !== 'string' || key.length > 80 || !/^[A-Z0-9_]+$/.test(key)) {
+      return res.status(400).json({ error: 'Valid setting key required' });
     }
-    const updated = await updateWebsiteSetting(key, value);
+    if (typeof value !== 'string' || value.length > 20000) {
+      return res.status(400).json({ error: 'Value string required' });
+    }
+    if (key === 'ECOTRACK_BASE_URL' && value.trim() && !sanitizeHttpUrl(value)) {
+      return res.status(400).json({ error: 'ECOTRACK_BASE_URL must be a valid http/https URL' });
+    }
+    if (
+      (key === 'SOCIAL_FACEBOOK' || key === 'SOCIAL_INSTAGRAM' || key === 'SOCIAL_LINKEDIN' || key === 'SOCIAL_TIKTOK') &&
+      value.trim() &&
+      !sanitizeHttpUrl(value)
+    ) {
+      return res.status(400).json({ error: `${key} must be a valid http/https URL` });
+    }
+    const updated = await updateWebsiteSetting(key, value.trim());
     res.json(updated);
   } catch (error) {
     console.error('Failed to update setting:', error instanceof Error ? error.message : 'Unknown error');
@@ -589,12 +664,168 @@ app.patch('/api/admin/settings', requireAuth, async (req: Request, res: Response
   }
 });
 
-// Admin: Update coverage wilaya status
+// Admin: Bulk update website settings in one request
+app.put('/api/admin/settings/bulk', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const rawSettings = req.body?.settings;
+    if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) {
+      return res.status(400).json({ error: 'Settings object required' });
+    }
+
+    const blockedKeys = new Set([AGENCIES_SETTING_KEY, TARIFFS_SETTING_KEY]);
+    const urlKeys = new Set([
+      'ECOTRACK_BASE_URL',
+      'SOCIAL_FACEBOOK',
+      'SOCIAL_INSTAGRAM',
+      'SOCIAL_LINKEDIN',
+      'SOCIAL_TIKTOK',
+    ]);
+
+    const entries: Array<{ key: string; value: string }> = [];
+    for (const [key, value] of Object.entries(rawSettings)) {
+      if (blockedKeys.has(key)) continue;
+      if (!/^[A-Z0-9_]+$/.test(key) || key.length > 80) {
+        return res.status(400).json({ error: `Invalid setting key: ${key}` });
+      }
+      if (typeof value !== 'string' || value.length > 5000) {
+        return res.status(400).json({ error: `Invalid value for ${key}` });
+      }
+      const trimmed = value.trim();
+      if (urlKeys.has(key) && trimmed && !sanitizeHttpUrl(trimmed)) {
+        return res.status(400).json({ error: `${key} must be a valid http/https URL` });
+      }
+      entries.push({ key, value: trimmed });
+    }
+
+    if (entries.length === 0) {
+      return res.status(400).json({ error: 'No valid settings provided' });
+    }
+
+    await updateWebsiteSettingsBulk(entries);
+    const updatedSettings = await getWebsiteSettings();
+    res.json({ success: true, settings: updatedSettings });
+  } catch (error) {
+    console.error('Failed to bulk update settings:', error instanceof Error ? error.message : 'Unknown error');
+    res.status(500).json({ error: 'Failed to save settings' });
+  }
+});
+
+// Admin: Replace official agencies & map pins list
+app.put('/api/admin/agencies', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const rawList = req.body?.agencies;
+    if (!Array.isArray(rawList)) {
+      return res.status(400).json({ error: 'Agencies array required' });
+    }
+    if (rawList.length > 300) {
+      return res.status(400).json({ error: 'Too many agencies (max 300)' });
+    }
+
+    const validated = [];
+    const seenIds = new Set<string>();
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') {
+        return res.status(400).json({ error: 'Invalid agency entry' });
+      }
+      const obj = item as Record<string, unknown>;
+      const id = String(obj.id || '').trim();
+      const nameAr = String(obj.nameAr || '').trim();
+      const nameFr = String(obj.nameFr || '').trim();
+      const wilayaCode = String(obj.wilayaCode || '').trim().padStart(2, '0');
+      const wilayaInfo = ALGERIA_WILAYAS.find((w) => w.code === wilayaCode);
+      const lat = Number(obj.lat);
+      const lng = Number(obj.lng);
+      const status = obj.status;
+
+      if (!id || seenIds.has(id)) {
+        return res.status(400).json({ error: `Invalid or duplicate agency id: ${id || '(empty)'}` });
+      }
+      if (!nameAr && !nameFr) {
+        return res.status(400).json({ error: `Agency ${id} requires a name` });
+      }
+      if (!wilayaInfo) {
+        return res.status(400).json({ error: `Invalid wilaya code: ${wilayaCode}` });
+      }
+      if (!Number.isFinite(lat) || lat < 18 || lat > 38 || !Number.isFinite(lng) || lng < -9 || lng > 13) {
+        return res.status(400).json({ error: `Agency ${id} has out-of-range coordinates` });
+      }
+      if (!isValidAgencyStatus(status)) {
+        return res.status(400).json({ error: `Invalid status for agency ${id}` });
+      }
+      const rawMapsUrl = typeof obj.mapsUrl === 'string' ? obj.mapsUrl.trim() : '';
+      const safeMapsUrl = rawMapsUrl ? sanitizeHttpUrl(rawMapsUrl) : undefined;
+      if (rawMapsUrl && !safeMapsUrl) {
+        return res.status(400).json({ error: `Agency ${id} mapsUrl must start with http:// or https://` });
+      }
+
+      const phone = typeof obj.phone === 'string' && obj.phone.trim() ? obj.phone.trim().slice(0, 120) : undefined;
+      const address = typeof obj.address === 'string' && obj.address.trim() ? obj.address.trim().slice(0, 300) : undefined;
+
+      seenIds.add(id);
+      validated.push({
+        id: id.slice(0, 80),
+        nameAr: (nameAr || nameFr).slice(0, 160),
+        nameFr: (nameFr || nameAr).slice(0, 160),
+        wilayaCode,
+        wilayaAr: String(obj.wilayaAr || wilayaInfo.nameAr).trim().slice(0, 80),
+        wilayaFr: String(obj.wilayaFr || wilayaInfo.nameFr).trim().slice(0, 80),
+        lat,
+        lng,
+        status,
+        ...(safeMapsUrl ? { mapsUrl: safeMapsUrl } : {}),
+        ...(phone ? { phone } : {}),
+        ...(address ? { address } : {}),
+      });
+    }
+
+    const saved = await saveAgencies(validated);
+    res.json({ success: true, agencies: saved });
+  } catch (error) {
+    console.error('Failed to update agencies:', error instanceof Error ? error.message : 'Unknown error');
+    res.status(500).json({ error: 'Failed to save agencies' });
+  }
+});
+
+// Admin: Update delivery tariffs matrix
+app.put('/api/admin/tariffs', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const raw = req.body?.tariffs ?? req.body;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return res.status(400).json({ error: 'Tariffs object required' });
+    }
+    const saved = await saveTariffs(raw);
+    res.json({ success: true, tariffs: saved });
+  } catch (error) {
+    console.error('Failed to update tariffs:', error instanceof Error ? error.message : 'Unknown error');
+    res.status(500).json({ error: 'Failed to save tariffs' });
+  }
+});
+
+// Admin: Update coverage wilaya status and details
 app.patch('/api/admin/coverage/:code', requireAuth, async (req: Request, res: Response) => {
   try {
-    const code = req.params.code;
+    const code = String(req.params.code || '').trim().padStart(2, '0');
+    const exists = ALGERIA_WILAYAS.some((w) => w.code === code);
+    if (!exists) {
+      return res.status(400).json({ error: 'Invalid wilaya code' });
+    }
+
     const { status, agenciesCount, homeDelivery, stopDesk } = req.body;
-    const updated = await updateCoverageWilayaStatus(code, status, agenciesCount, homeDelivery, stopDesk);
+    const allowedStatuses: WilayaStatus[] = ['ACTIVE', 'COMING_SOON', 'INACTIVE'];
+    if (!allowedStatuses.includes(status)) {
+      return res.status(400).json({ error: 'Invalid status. Use ACTIVE, COMING_SOON, or INACTIVE.' });
+    }
+
+    const parsedAgencies =
+      agenciesCount === undefined ? undefined : Math.max(0, Math.min(500, Math.round(Number(agenciesCount))));
+    if (agenciesCount !== undefined && !Number.isFinite(parsedAgencies)) {
+      return res.status(400).json({ error: 'agenciesCount must be a non-negative number' });
+    }
+
+    const parsedHome = homeDelivery === undefined ? undefined : Boolean(homeDelivery);
+    const parsedDesk = stopDesk === undefined ? undefined : Boolean(stopDesk);
+
+    const updated = await updateCoverageWilayaStatus(code, status, parsedAgencies, parsedHome, parsedDesk);
     res.json(updated);
   } catch (error) {
     console.error('Failed to update coverage wilaya:', error instanceof Error ? error.message : 'Unknown error');
@@ -605,6 +836,22 @@ app.patch('/api/admin/coverage/:code', requireAuth, async (req: Request, res: Re
 // ----------------------------------------------------
 // FRONTEND STATIC / VITE INTEGRATION
 // ----------------------------------------------------
+
+// Always return JSON for unknown /api/* routes and Express API errors
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API endpoint not found' });
+});
+
+app.use((err: Error & { status?: number }, req: Request, res: Response, next: (err?: unknown) => void) => {
+  if (req.path.startsWith('/api/')) {
+    const status = typeof err.status === 'number' ? err.status : 500;
+    console.error('API middleware error:', status, err.message);
+    return res.status(status).json({
+      error: status === 400 ? 'Requête invalide.' : 'Une erreur technique est survenue.',
+    });
+  }
+  return next(err);
+});
 
 async function startServer() {
   const http = await import('http');
