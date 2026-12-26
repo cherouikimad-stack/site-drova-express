@@ -81,6 +81,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
   const [sheetsAccessToken, setSheetsAccessToken] = useState<string | null>(() => getSheetsAccessToken());
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
 
   const {
     agencies: liveAgencies,
@@ -172,12 +173,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setCurrentUser(user);
+      setAccessDenied(false);
       if (user) {
         try {
           const token = await user.getIdToken();
           setAuthToken(token);
-        } catch (err) {
-          console.error('Failed to get user ID token:', err);
+        } catch {
+          setAuthToken(null);
         }
       } else {
         setAuthToken(null);
@@ -223,6 +225,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const handleSignOut = async () => {
     clearSheetsAccessToken();
     setSheetsAccessToken(null);
+    setAccessDenied(false);
+    setAuthToken(null);
     await signOut(auth);
     setApplications([]);
     setSelectedApp(null);
@@ -233,6 +237,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     if (!authToken) return;
     setLoadingData(true);
     try {
+      // 0. Verify admin authorization server-side before loading private records
+      const meRes = await fetch('/api/admin/me', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (meRes.status === 403) {
+        setAccessDenied(true);
+        setApplications([]);
+        setContacts([]);
+        return;
+      }
+      if (meRes.status === 401) {
+        setAuthToken(null);
+        setAuthNotice('Votre session a expiré. Veuillez vous reconnecter.');
+        return;
+      }
+      if (!meRes.ok) {
+        return;
+      }
+      setAccessDenied(false);
+
       // 1. Applications stats
       const statsRes = await fetch('/api/admin/applications/stats', {
         headers: { Authorization: `Bearer ${authToken}` },
@@ -547,21 +571,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 label={authLoading ? 'Connexion en cours...' : 'Sign in with Google'}
                 className="w-full py-3"
               />
-
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthToken('dev-admin-preview-token');
-                  setCurrentUser({
-                    email: 'admin@drovaexpress.com',
-                    displayName: 'DROVA Operations Admin',
-                  } as any);
-                }}
-                className="w-full py-2.5 bg-neutral-800 hover:bg-neutral-700 active:scale-[0.98] text-neutral-300 font-mono text-[11px] uppercase tracking-wider rounded-md border border-white/10 transition-all flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <span>Accès Aperçu Test (Démo Interne)</span>
-              </button>
             </div>
+          </div>
+        ) : accessDenied ? (
+          <div className="max-w-md mx-auto my-12 bg-[#141414] border border-red-500/30 rounded-2xl p-8 sm:p-10 text-center shadow-2xl">
+            <div className="w-14 h-14 bg-red-950/60 border border-red-800 text-[#FF0000] rounded-full flex items-center justify-center mx-auto mb-5">
+              <AlertCircle className="w-7 h-7" />
+            </div>
+            <h2 className="text-xl font-bold text-white mb-2">
+              Accès non autorisé
+            </h2>
+            <p className="text-xs text-neutral-400 leading-relaxed mb-6">
+              Ce compte Google n&apos;est pas autorisé à accéder au panneau d&apos;administration DROVA Express.
+            </p>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full py-2.5 bg-[#FF0000] hover:bg-[#e00000] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
+            >
+              Se déconnecter et changer de compte
+            </button>
           </div>
         ) : (
           /* Authenticated Admin Workspace */

@@ -7,7 +7,7 @@ import {
 } from '../../config/agencies.ts';
 import { useSiteContent } from '../../context/SiteContentContext.tsx';
 import { useLanguage } from '../../i18n/LanguageContext.tsx';
-import { MapPin, Key, ExternalLink, CheckCircle, Navigation, Clock, XCircle, Phone } from 'lucide-react';
+import { MapPin, ExternalLink, CheckCircle, Navigation, Clock, XCircle, Phone } from 'lucide-react';
 
 // Re-export default list for backwards compatibility
 export const DROVA_AGENCIES: AgencyMarker[] = DEFAULT_DROVA_AGENCIES;
@@ -20,18 +20,10 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
   const { language } = useLanguage();
   const { agencies, settings } = useSiteContent();
   const mapContainerRef = useRef<HTMLDivElement>(null);
-  const [apiKey, setApiKey] = useState<string>(() => {
-    return (
-      (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY ||
-      localStorage.getItem('drova_google_maps_api_key') ||
-      ''
-    );
-  });
-  const [inputKey, setInputKey] = useState('');
-  const [showKeyModal, setShowKeyModal] = useState(false);
-  const [isMapLoaded, setIsMapLoaded] = useState(false);
+  const apiKey: string = (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY || '';
+  const [, setIsMapLoaded] = useState(false);
   const [selectedAgency, setSelectedAgency] = useState<AgencyMarker | null>(agencies[0] || null);
-  const [filterWilaya, setFilterWilaya] = useState<string>('ALL');
+  const [filterWilaya] = useState<string>('ALL');
 
   // Keep selected agency synced when live agencies update
   useEffect(() => {
@@ -44,7 +36,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
     }
   }, [agencies, selectedAgency]);
 
-  // Load Google Maps script when API key is provided
+  // Load Google Maps script only when configured via build-time environment variable
   useEffect(() => {
     if (!apiKey) return;
 
@@ -65,7 +57,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
       initGoogleMap();
     };
     script.onerror = () => {
-      console.warn('Google Maps script failed to load. Check API key.');
+      setIsMapLoaded(false);
     };
     document.head.appendChild(script);
   }, [apiKey, agencies, language]);
@@ -179,7 +171,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
           linkEl.style.color = '#FF0000';
           linkEl.style.fontWeight = 'bold';
           linkEl.style.fontSize = '11px';
-          linkEl.textContent = 'Ouvrir sur Google Maps';
+          linkEl.textContent = language === 'ar' ? 'فتح على خرائط Google' : 'Ouvrir sur Google Maps';
           container.appendChild(linkEl);
         }
 
@@ -195,16 +187,9 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
       });
 
       setIsMapLoaded(true);
-    } catch (e) {
-      console.error('Error initializing Google Map', e);
+    } catch {
+      setIsMapLoaded(false);
     }
-  };
-
-  const handleSaveApiKey = () => {
-    if (!inputKey.trim()) return;
-    localStorage.setItem('drova_google_maps_api_key', inputKey.trim());
-    setApiKey(inputKey.trim());
-    setShowKeyModal(false);
   };
 
   const filteredAgencies =
@@ -213,6 +198,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
       : agencies.filter((a) => a.wilayaCode === filterWilaya);
 
   const openCount = agencies.filter((a) => a.status === 'OPEN').length;
+  const selectedSafeUrl = sanitizeHttpUrl(selectedAgency?.mapsUrl);
 
   const renderStatusIcon = (status: AgencyStatus) => {
     if (status === 'COMING_SOON') {
@@ -247,29 +233,29 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-[#FF0000] animate-pulse" />
             <h4 className="text-sm font-bold text-neutral-900 dark:text-white uppercase tracking-wider">
-              Google Maps Platform · DROVA Live Hubs
+              {language === 'ar' ? 'شبكة مكاتب ومراكز DROVA Express' : 'DROVA Live Hubs Directory'}
             </h4>
           </div>
           <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-            {apiKey
-              ? 'Connecté à Google Maps API · Réseau d\'agences en temps réel'
-              : 'جاهز للربط مع Google Maps API · Ready to connect your API Key'}
+            {language === 'ar'
+              ? 'اختر أي مكتب للاطلاع على العنوان ورقم الهاتف والموقع المباشر على الخريطة.'
+              : "Sélectionnez une agence pour afficher l'adresse, le téléphone et l'itinéraire Google Maps."}
           </p>
         </div>
 
-        {/* API Key Connect Button */}
-        <button
-          onClick={() => setShowKeyModal(true)}
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold bg-neutral-200 hover:bg-neutral-300 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 border border-neutral-300 dark:border-white/10 transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <Key className="w-3.5 h-3.5 text-[#FF0000]" />
-          <span>{apiKey ? 'Modifier la clé Google Maps API' : 'إدخال / ربط API Google'}</span>
-        </button>
+        <div className="flex items-center gap-2 text-xs font-mono text-neutral-600 dark:text-neutral-300">
+          <span className="px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold">
+            {openCount} {language === 'ar' ? 'مفتوح' : 'Ouverts'}
+          </span>
+          <span className="px-2.5 py-1 rounded-md bg-neutral-200/70 dark:bg-white/5 font-bold">
+            {settings.NUMBER_OF_WILAYAS || '36'} {language === 'ar' ? 'ولاية' : 'Wilayas'}
+          </span>
+        </div>
       </div>
 
       {/* Main Container */}
       <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[460px]">
-        {/* Map View / Fallback Preview (7 cols) */}
+        {/* Map View / Selected Office Preview (7 cols) */}
         <div className="lg:col-span-7 relative bg-neutral-900 min-h-[380px] flex items-center justify-center overflow-hidden">
           {apiKey ? (
             <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
@@ -282,29 +268,71 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
                   <MapPin className="w-7 h-7" />
                 </div>
 
-                <div>
-                  <h5 className="text-base font-bold text-white">
-                    جاهز للتفعيل الفوري عبر Google Maps API
-                  </h5>
-                  <p className="text-xs text-neutral-400 mt-1.5 leading-relaxed">
-                    منصة الخرائط مهيأة برمجياً بجميع إحداثيات ومراكز ومكاتب دروفا إكسبرس المدارة من لوحة التحكم. بمجرد إدخال مفتاح API سيعمل العرض التفاعلي المباشر.
-                  </p>
-                </div>
+                {selectedAgency ? (
+                  <>
+                    <div>
+                      <div className="flex items-center justify-center gap-2 mb-2">
+                        {renderStatusIcon(selectedAgency.status)}
+                        <span className="font-mono text-[11px] font-bold text-[#FF0000] bg-red-500/10 px-2 py-0.5 rounded">
+                          W.{selectedAgency.wilayaCode}
+                        </span>
+                      </div>
+                      <h5 className="text-lg font-bold text-white">
+                        {language === 'ar' ? selectedAgency.nameAr : selectedAgency.nameFr}
+                      </h5>
+                      <p className="text-xs text-neutral-300 mt-1">
+                        {language === 'ar' ? selectedAgency.wilayaAr : selectedAgency.wilayaFr}
+                      </p>
+                      {selectedAgency.address && (
+                        <p className="text-xs text-neutral-400 mt-2 leading-relaxed">
+                          {selectedAgency.address}
+                        </p>
+                      )}
+                      {selectedAgency.phone && (
+                        <p dir="ltr" className="text-xs font-mono text-white mt-2 inline-flex items-center gap-1.5">
+                          <Phone className="w-3.5 h-3.5 text-[#FF0000]" />
+                          <span>{selectedAgency.phone}</span>
+                        </p>
+                      )}
+                    </div>
 
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                  <button
-                    onClick={() => setShowKeyModal(true)}
-                    className="px-4 py-2 text-xs font-bold text-white bg-[#FF0000] hover:bg-[#e00000] rounded-lg shadow-md transition-all cursor-pointer flex items-center gap-2"
-                  >
-                    <Key className="w-4 h-4" />
-                    <span>تفعيل Google Maps API الآن</span>
-                  </button>
-                </div>
+                    {selectedSafeUrl && (
+                      <div className="pt-2">
+                        <a
+                          href={selectedSafeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-white bg-[#FF0000] hover:bg-[#e00000] rounded-lg shadow-md transition-all"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                          <span>
+                            {language === 'ar' ? 'فتح الموقع على خرائط Google' : 'Ouvrir sur Google Maps'}
+                          </span>
+                        </a>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div>
+                    <h5 className="text-base font-bold text-white">
+                      {language === 'ar' ? 'دليل مكاتب دروفا إكسبرس' : 'Réseau des agences DROVA Express'}
+                    </h5>
+                    <p className="text-xs text-neutral-400 mt-1.5 leading-relaxed">
+                      {language === 'ar'
+                        ? 'استعرض جميع المكاتب والمراكز النشطة في القائمة الجانبية لفتح الموقع الجغرافي مباشرة.'
+                        : 'Parcourez la liste ci-contre pour ouvrir la position exacte de chaque agence.'}
+                    </p>
+                  </div>
+                )}
 
                 <div className="pt-3 flex items-center justify-center gap-6 text-xs text-neutral-400 border-t border-white/10">
-                  <span>{openCount} مكتب نشط</span>
+                  <span>
+                    {openCount} {language === 'ar' ? 'مكتب نشط' : 'agences ouvertes'}
+                  </span>
                   <span>·</span>
-                  <span>{settings.NUMBER_OF_WILAYAS || '35+'} ولاية مغطاة</span>
+                  <span>
+                    {settings.NUMBER_OF_WILAYAS || '36'} {language === 'ar' ? 'ولاية مغطاة' : 'wilayas couvertes'}
+                  </span>
                 </div>
               </div>
             </div>
@@ -314,8 +342,10 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
         {/* Agency Directory List (5 cols) */}
         <div className="lg:col-span-5 flex flex-col bg-white dark:bg-[#121212] border-t lg:border-t-0 lg:border-l border-neutral-200 dark:border-white/10">
           <div className="p-3.5 bg-neutral-100 dark:bg-[#181818] border-b border-neutral-200 dark:border-white/10 flex items-center justify-between text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-            <span>مكاتب ومراكز DROVA Express</span>
-            <span className="text-[#FF0000] font-mono">{agencies.length} مكتب</span>
+            <span>{language === 'ar' ? 'مكاتب ومراكز DROVA Express' : 'Agences & Hubs DROVA Express'}</span>
+            <span className="text-[#FF0000] font-mono">
+              {agencies.length} {language === 'ar' ? 'مكتب' : 'agences'}
+            </span>
           </div>
 
           <div className="flex-1 overflow-y-auto max-h-[400px] p-2 space-y-2">
@@ -392,70 +422,6 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({ onSelectAgency }
           </div>
         </div>
       </div>
-
-      {/* Modal to input or change Google Maps API Key */}
-      {showKeyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
-          <div className="bg-white dark:bg-[#181818] border border-neutral-200 dark:border-white/15 rounded-2xl p-6 max-w-md w-full shadow-2xl animate-in fade-in zoom-in-95">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="p-2.5 rounded-xl bg-[#FF0000]/10 text-[#FF0000]">
-                <Key className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="text-base font-bold text-neutral-900 dark:text-white">
-                  ربط مفتاح Google Maps API
-                </h4>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                  Google Maps JavaScript Platform Key
-                </p>
-              </div>
-            </div>
-
-            <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed mb-4">
-              أدخل مفتاح Google Maps API الخاص بك لتفعيل الخريطة التفاعلية وعرض جميع المكاتب ومسارات التوصيل بالخريطة الحية.
-            </p>
-
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                  Google Maps API Key:
-                </label>
-                <input
-                  type="text"
-                  value={inputKey}
-                  onChange={(e) => setInputKey(e.target.value)}
-                  placeholder="AIzaSy..."
-                  className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-neutral-100 dark:bg-black/50 border border-neutral-300 dark:border-white/20 text-neutral-900 dark:text-white focus:outline-none focus:border-[#FF0000]"
-                />
-              </div>
-
-              {apiKey && (
-                <div className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-                  <CheckCircle className="w-3.5 h-3.5" />
-                  <span>المفتاح الحالي مفعل ومحفوظ في المتصفح</span>
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowKeyModal(false)}
-                  className="px-4 py-2 text-xs font-medium rounded-lg text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveApiKey}
-                  className="px-4 py-2 text-xs font-bold text-white bg-[#FF0000] hover:bg-[#e00000] rounded-lg transition-colors cursor-pointer"
-                >
-                  حفظ وتفعيل
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

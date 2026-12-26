@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as dotenv from 'dotenv';
@@ -36,13 +36,6 @@ import {
   validateContactSubmission,
   sanitizeInput,
 } from './src/utils/validation.ts';
-import { TrackingService } from './src/services/trackingService.ts';
-import {
-  fetchCorridorWeather,
-  fetchEcommerceCurrencyRates,
-  searchAlgerianCommunes,
-  ALGERIA_LOGISTICS_HUBS,
-} from './src/services/publicApisService.ts';
 import { ALGERIA_WILAYAS, WilayaStatus } from './src/config/coverage.ts';
 import { isValidAgencyStatus, sanitizeHttpUrl } from './src/config/agencies.ts';
 
@@ -54,42 +47,88 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '512kb' }));
 
-// In-memory rate limiting to prevent spam and form abuse
-const submissionRateMap = new Map<string, { count: number; resetTime: number }>();
-const RATE_LIMIT_WINDOW = 60 * 1000; // 1 minute
-const MAX_SUBMISSIONS_PER_WINDOW = 10;
+// Security response headers (iframe-compatible: intentionally omits X-Frame-Options)
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  if (req.path.startsWith('/api/admin/')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
+  next();
+});
 
-function rateLimiter(req: Request, res: Response, next: () => void) {
+// Bounded in-memory rate limiting factory
+function getClientIp(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];
   const rawIp = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  const clientIp = (rawIp ? rawIp.split(',')[0].trim() : '') || req.socket.remoteAddress || 'unknown';
-  const now = Date.now();
-  const entry = submissionRateMap.get(clientIp);
+  return (rawIp ? rawIp.split(',')[0].trim() : '') || req.socket.remoteAddress || 'unknown';
+}
 
-  if (!entry || now > entry.resetTime) {
-    submissionRateMap.set(clientIp, { count: 1, resetTime: now + RATE_LIMIT_WINDOW });
-    return next();
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const buckets = new Map<string, { count: number; resetTime: number }>();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const clientIp = getClientIp(req);
+    const now = Date.now();
+
+    if (buckets.size > 5000) {
+      for (const [key, value] of buckets.entries()) {
+        if (now > value.resetTime) {
+          buckets.delete(key);
+        }
+      }
+    }
+
+    const entry = buckets.get(clientIp);
+    if (!entry || now > entry.resetTime) {
+      buckets.set(clientIp, { count: 1, resetTime: now + windowMs });
+      return next();
+    }
+
+    if (entry.count >= maxRequests) {
+      return res.status(429).json({
+        error: 'Trop de requêtes. Veuillez patienter un instant avant de réessayer.',
+      });
+    }
+
+    entry.count += 1;
+    next();
+  };
+}
+
+const formRateLimiter = createRateLimiter(10, 60 * 1000);
+const publicReadRateLimiter = createRateLimiter(120, 60 * 1000);
+const adminRateLimiter = createRateLimiter(90, 60 * 1000);
+
+function parsePositiveIntId(rawId: string): number | null {
+  if (!/^\d+$/.test(rawId)) return null;
+  const parsed = Number.parseInt(rawId, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function csvEscape(value: unknown): string {
+  if (value === null || value === undefined) return '""';
+  let str = String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
   }
-
-  if (entry.count >= MAX_SUBMISSIONS_PER_WINDOW) {
-    return res.status(429).json({
-      error: 'Trop de requêtes. Veuillez patienter un instant avant de réessayer.',
-    });
-  }
-
-  entry.count += 1;
-  next();
+  return `"${str.replace(/"/g, '""')}"`;
 }
 
 // ----------------------------------------------------
-// PUBLIC API ROUTES
+// PUBLIC WEBSITE DATA & FORM ROUTES
 // ----------------------------------------------------
 
 // Configurable website statistics & public settings
-app.get('/api/settings', async (_req: Request, res: Response) => {
+app.get('/api/settings', publicReadRateLimiter, async (_req: Request, res: Response) => {
   try {
     const settings = await getWebsiteSettings();
     const publicSettings: Record<string, string> = {};
@@ -99,47 +138,47 @@ app.get('/api/settings', async (_req: Request, res: Response) => {
       }
     }
     res.json(publicSettings);
-  } catch (error) {
-    console.error('Failed to get settings:', error);
+  } catch {
+    console.error('Failed to get settings.');
     res.status(500).json({ error: 'Failed to retrieve website settings' });
   }
 });
 
 // Public DROVA Express offices & map markers
-app.get('/api/agencies', async (_req: Request, res: Response) => {
+app.get('/api/agencies', publicReadRateLimiter, async (_req: Request, res: Response) => {
   try {
     const agencies = await getAgencies();
     res.json(agencies);
-  } catch (error) {
-    console.error('Failed to get agencies:', error);
+  } catch {
+    console.error('Failed to get agencies.');
     res.status(500).json({ error: 'Failed to retrieve agencies' });
   }
 });
 
 // Public DROVA Express shipping tariffs matrix
-app.get('/api/tariffs', async (_req: Request, res: Response) => {
+app.get('/api/tariffs', publicReadRateLimiter, async (_req: Request, res: Response) => {
   try {
     const tariffs = await getTariffs();
     res.json(tariffs);
-  } catch (error) {
-    console.error('Failed to get tariffs:', error);
+  } catch {
+    console.error('Failed to get tariffs.');
     res.status(500).json({ error: 'Failed to retrieve tariffs' });
   }
 });
 
 // Algerian Wilayas coverage directory
-app.get('/api/coverage', async (_req: Request, res: Response) => {
+app.get('/api/coverage', publicReadRateLimiter, async (_req: Request, res: Response) => {
   try {
     const wilayas = await getAllCoverageWilayas();
     res.json(wilayas);
-  } catch (error) {
-    console.error('Failed to get coverage:', error);
+  } catch {
+    console.error('Failed to get coverage.');
     res.status(500).json({ error: 'Failed to retrieve coverage directory' });
   }
 });
 
 // Merchant registration submission (Public)
-app.post('/api/merchant-applications', rateLimiter, async (req: Request, res: Response) => {
+app.post('/api/merchant-applications', formRateLimiter, async (req: Request, res: Response) => {
   try {
     const validation = validateMerchantApplication(req.body);
     if (!validation.isValid) {
@@ -172,8 +211,8 @@ app.post('/api/merchant-applications', rateLimiter, async (req: Request, res: Re
       message: 'Votre demande a été envoyée avec succès.',
       applicationId: application.id,
     });
-  } catch (error) {
-    console.error('Merchant application submission error:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Merchant application submission failed.');
     res.status(500).json({
       error: 'Une erreur technique est survenue lors de l’envoi. Veuillez réessayer plus tard.',
     });
@@ -181,7 +220,7 @@ app.post('/api/merchant-applications', rateLimiter, async (req: Request, res: Re
 });
 
 // Contact inquiry submission (Public)
-app.post('/api/contact', rateLimiter, async (req: Request, res: Response) => {
+app.post('/api/contact', formRateLimiter, async (req: Request, res: Response) => {
   try {
     const validation = validateContactSubmission(req.body);
     if (!validation.isValid) {
@@ -203,286 +242,28 @@ app.post('/api/contact', rateLimiter, async (req: Request, res: Response) => {
       success: true,
       message: 'Votre message a été envoyé avec succès.',
     });
-  } catch (error) {
-    console.error('Contact submission error:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Contact submission failed.');
     res.status(500).json({
       error: 'Impossible d’enregistrer votre message. Veuillez réessayer plus tard.',
     });
   }
 });
 
-// Shipment tracking endpoint (Service abstraction)
-app.post('/api/track', async (req: Request, res: Response) => {
-  try {
-    const trackingCode = req.body.trackingNumber || req.body.trackingCode;
-    if (!trackingCode) {
-      return res.status(400).json({ error: 'Tracking code is required' });
-    }
-
-    const result = await TrackingService.trackShipment(String(trackingCode));
-    res.json(result);
-  } catch (error) {
-    console.error('Tracking query error:', error);
-    res.status(500).json({ error: 'Tracking inquiry service temporarily unavailable' });
-  }
-});
-
 // ----------------------------------------------------
-// PUBLIC LOGISTICS & E-COMMERCE APIS
-// (Powered by free public APIs: Open-Meteo, Frankfurter, Algerian Postal System)
+// PROTECTED ADMIN API ROUTES (AUTHENTICATED + ALLOWLISTED)
 // ----------------------------------------------------
 
-// 1. Real-time Logistics Corridor Weather (Open-Meteo)
-let weatherCache: { data: any; timestamp: number } | null = null;
-const WEATHER_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
-
-app.get('/api/public/transit-weather', async (_req: Request, res: Response) => {
-  try {
-    const now = Date.now();
-    if (weatherCache && now - weatherCache.timestamp < WEATHER_CACHE_TTL) {
-      return res.json({ cached: true, hubs: weatherCache.data });
-    }
-
-    const hubs = await fetchCorridorWeather();
-    weatherCache = { data: hubs, timestamp: now };
-    res.json({ cached: false, hubs });
-  } catch (error: any) {
-    console.error('Transit weather error:', error);
-    res.status(500).json({ error: 'Failed to retrieve corridor weather data' });
-  }
-});
-
-// 2. Real-time Currency Exchange for E-Commerce Merchants (Frankfurter API)
-let currencyCache: { data: any; timestamp: number } | null = null;
-const CURRENCY_CACHE_TTL = 60 * 60 * 1000; // 1 hour
-
-app.get('/api/public/currency-rates', async (_req: Request, res: Response) => {
-  try {
-    const now = Date.now();
-    if (currencyCache && now - currencyCache.timestamp < CURRENCY_CACHE_TTL) {
-      return res.json({ cached: true, ...currencyCache.data });
-    }
-
-    const rates = await fetchEcommerceCurrencyRates();
-    currencyCache = { data: rates, timestamp: now };
-    res.json({ cached: false, ...rates });
-  } catch (error: any) {
-    console.error('Currency rates error:', error);
-    res.status(500).json({ error: 'Failed to retrieve currency rates' });
-  }
-});
-
-// 3. Searchable Algerian Postal Codes & Communes Directory
-app.get('/api/public/postal-codes', (req: Request, res: Response) => {
-  try {
-    const query = String(req.query.q || '').trim();
-    const results = searchAlgerianCommunes(query);
-    res.json({
-      total: results.length,
-      query,
-      results,
-    });
-  } catch (error: any) {
-    console.error('Postal codes query error:', error);
-    res.status(500).json({ error: 'Failed to search postal codes directory' });
-  }
-});
-
-// 4. IP Geolocation auto-detect for nearest Wilaya
-app.get('/api/public/geo-detect', async (req: Request, res: Response) => {
-  try {
-    const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '';
-    
-    // Check if client is in Algeria or query free IP geolocation
-    let detectedWilaya = '16'; // Default Alger Hub
-    let cityName = 'Alger';
-    let countryName = 'Algeria';
-
-    try {
-      const geoRes = await fetch('https://freeipapi.com/api/json/' + encodeURIComponent(clientIp));
-      if (geoRes.ok) {
-        const geoData = await geoRes.json();
-        if (geoData.countryName) countryName = geoData.countryName;
-        if (geoData.cityName) cityName = geoData.cityName;
-
-        const lowerCity = cityName.toLowerCase();
-        if (lowerCity.includes('oran')) detectedWilaya = '31';
-        else if (lowerCity.includes('constantine')) detectedWilaya = '25';
-        else if (lowerCity.includes('setif') || lowerCity.includes('sétif')) detectedWilaya = '19';
-        else if (lowerCity.includes('annaba')) detectedWilaya = '23';
-        else if (lowerCity.includes('blida')) detectedWilaya = '09';
-        else if (lowerCity.includes('tlemcen')) detectedWilaya = '13';
-        else if (lowerCity.includes('batna')) detectedWilaya = '05';
-        else if (lowerCity.includes('biskra')) detectedWilaya = '07';
-        else if (lowerCity.includes('ghardaia')) detectedWilaya = '47';
-        else if (lowerCity.includes('ouargla')) detectedWilaya = '30';
-      }
-    } catch (e) {
-      // Ignore external geo error and use safe fallback
-    }
-
-    const wilayaInfo = ALGERIA_WILAYAS.find((w) => w.code === detectedWilaya) || ALGERIA_WILAYAS[15];
-
-    res.json({
-      ip: clientIp,
-      country: countryName,
-      city: cityName,
-      wilayaCode: detectedWilaya,
-      wilayaNameAr: wilayaInfo.nameAr,
-      wilayaNameFr: wilayaInfo.nameFr,
-      recommendedHub: wilayaInfo.nameFr,
-    });
-  } catch (error: any) {
-    res.json({
-      country: 'Algeria',
-      city: 'Alger',
-      wilayaCode: '16',
-      wilayaNameAr: 'الجزائر',
-      wilayaNameFr: 'Alger',
-    });
-  }
-});
-
-// ----------------------------------------------------
-// DEVELOPER REST API V1 (FOR E-COMMERCE STORES)
-// (Shopify, WooCommerce, Custom Store Integration)
-// ----------------------------------------------------
-
-// V1: List all 58 Wilayas with agency counts & delivery options
-app.get('/api/v1/coverage/wilayas', async (_req: Request, res: Response) => {
-  try {
-    const liveWilayas = await getAllCoverageWilayas();
-    const liveMap = new Map(liveWilayas.map((w) => [w.code, w]));
-    const merged = ALGERIA_WILAYAS.map((base) => {
-      const ov = liveMap.get(base.code);
-      return {
-        code: base.code,
-        nameAr: ov?.nameAr || base.nameAr,
-        nameFr: ov?.nameFr || base.nameFr,
-        region: base.region,
-        status: ov?.status || base.status,
-        agenciesCount: ov?.agenciesCount ?? base.agencies,
-        services: {
-          homeDelivery: ov?.homeDelivery ?? base.homeDelivery,
-          stopDesk: ov?.stopDesk ?? base.stopDesk,
-        },
-        standardLeadTimeHours: base.region === 'Sud' ? '48h - 72h' : '24h - 48h',
-      };
-    });
-
-    res.json({
-      version: '1.0',
-      totalWilayas: merged.length,
-      activeWilayas: merged.filter((w) => w.status === 'ACTIVE').length,
-      wilayas: merged,
-    });
-  } catch (error) {
-    console.error('Failed to load v1 coverage:', error);
-    res.status(500).json({ error: 'Failed to retrieve coverage' });
-  }
-});
-
-// V1: Public Shipment Tracking Endpoint
-app.post('/api/v1/shipments/track', async (req: Request, res: Response) => {
-  try {
-    const trackingCode = String(req.body.trackingNumber || req.body.code || '').trim();
-    if (!trackingCode) {
-      return res.status(400).json({
-        error: 'BAD_REQUEST',
-        message: 'A valid tracking number (e.g. DRV-882390) is required in the request body.',
-      });
-    }
-
-    const result = await TrackingService.trackShipment(trackingCode);
-    res.json({
-      success: true,
-      query: trackingCode,
-      shipment: result,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (error: any) {
-    res.status(500).json({ error: 'INTERNAL_ERROR', message: error.message });
-  }
-});
-
-// V1: Shipping Tariff Estimator Endpoint
-app.post('/api/v1/rates/estimate', (req: Request, res: Response) => {
-  try {
-    const originWilaya = String(req.body.originWilaya || '16').padStart(2, '0');
-    const destinationWilaya = String(req.body.destinationWilaya || '16').padStart(2, '0');
-    const deliveryType = String(req.body.deliveryType || 'HOME').toUpperCase(); // HOME or STOP_DESK
-    const weightKg = Math.max(0.1, Number(req.body.weightKg || 1));
-
-    const origin = ALGERIA_WILAYAS.find((w) => w.code === originWilaya);
-    const dest = ALGERIA_WILAYAS.find((w) => w.code === destinationWilaya);
-
-    if (!origin || !dest) {
-      return res.status(400).json({
-        error: 'INVALID_WILAYA',
-        message: 'Origin and destination wilaya codes must be valid 2-digit Algerian wilaya codes (01 to 58).',
-      });
-    }
-
-    let baseRate = 600;
-    let leadTime = '24h - 48h';
-
-    const isSameWilaya = originWilaya === destinationWilaya;
-    const isNorthCentre = ['16', '09', '42', '35'].includes(originWilaya) && ['16', '09', '42', '35'].includes(destinationWilaya);
-    const isDestinationSud = dest.region === 'Sud';
-    const isFarSud = ['11', '01', '33', '54', '56'].includes(destinationWilaya);
-
-    if (isSameWilaya) {
-      baseRate = deliveryType === 'STOP_DESK' ? 350 : 450;
-      leadTime = '24h';
-    } else if (isNorthCentre) {
-      baseRate = deliveryType === 'STOP_DESK' ? 400 : 500;
-      leadTime = '24h';
-    } else if (isFarSud) {
-      baseRate = deliveryType === 'STOP_DESK' ? 1000 : 1250;
-      leadTime = '48h - 72h';
-    } else if (isDestinationSud) {
-      baseRate = deliveryType === 'STOP_DESK' ? 700 : 850;
-      leadTime = '48h';
-    } else {
-      baseRate = deliveryType === 'STOP_DESK' ? 500 : 650;
-      leadTime = '24h - 48h';
-    }
-
-    const extraWeight = Math.max(0, weightKg - 5);
-    const weightSurcharge = Math.round(extraWeight * 50);
-    const finalRateDzd = baseRate + weightSurcharge;
-
-    res.json({
-      success: true,
-      origin: { code: origin.code, nameFr: origin.nameFr, nameAr: origin.nameAr },
-      destination: { code: dest.code, nameFr: dest.nameFr, nameAr: dest.nameAr },
-      deliveryType,
-      weightKg,
-      currency: 'DZD',
-      baseRateDzd: baseRate,
-      weightSurchargeDzd: weightSurcharge,
-      totalEstimatedRateDzd: finalRateDzd,
-      estimatedLeadTime: leadTime,
-      noteAr: 'هذا السعر تقديري مرجعي ويشمل خدمة التحصيل COD، وتستفيد المتاجر المسجلة من تخفيضات الحجم.',
-      noteFr: 'Tarif indicatif incluant la gestion COD. Tarifs dégressifs disponibles pour les partenaires e-commerce.',
-    });
-  } catch (error: any) {
-    res.status(500).json({ error: 'ESTIMATION_FAILED', message: error.message });
-  }
-});
-
-// ----------------------------------------------------
-// PROTECTED ADMIN API ROUTES (WEBSITE DATABASE ONLY)
-// ----------------------------------------------------
+app.use('/api/admin', adminRateLimiter);
 
 // Verify Admin Identity & Sync User
 app.get('/api/admin/me', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!req.user || !req.user.uid) {
+    if (!req.user?.uid || !req.user?.email) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
-    const synced = await getOrCreateUser(req.user.uid, req.user.email || 'admin@drovaexpress.com');
+    const synced = await getOrCreateUser(req.user.uid, req.user.email);
     res.json({
       user: {
         uid: synced.uid,
@@ -490,8 +271,8 @@ app.get('/api/admin/me', requireAuth, async (req: AuthRequest, res: Response) =>
         role: synced.role,
       },
     });
-  } catch (error) {
-    console.error('Admin sync error:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Admin sync error.');
     res.status(500).json({ error: 'Admin session verification failed' });
   }
 });
@@ -499,15 +280,17 @@ app.get('/api/admin/me', requireAuth, async (req: AuthRequest, res: Response) =>
 // Admin: Query merchant applications
 app.get('/api/admin/applications', requireAuth, async (req: Request, res: Response) => {
   try {
-    const status = req.query.status as string | undefined;
-    const search = req.query.search as string | undefined;
-    const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
-    const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : undefined;
+    const rawSearch = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 120) : undefined;
+    const rawLimit = req.query.limit ? Number.parseInt(String(req.query.limit), 10) : 50;
+    const rawOffset = req.query.offset ? Number.parseInt(String(req.query.offset), 10) : 0;
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+    const offset = Number.isFinite(rawOffset) ? Math.max(0, rawOffset) : 0;
 
-    const items = await getMerchantApplications({ status, search, limit, offset });
+    const items = await getMerchantApplications({ status, search: rawSearch, limit, offset });
     res.json(items);
-  } catch (error) {
-    console.error('Failed to fetch applications for admin:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to fetch applications for admin.');
     res.status(500).json({ error: 'Failed to retrieve applications' });
   }
 });
@@ -517,8 +300,8 @@ app.get('/api/admin/applications/stats', requireAuth, async (_req: Request, res:
   try {
     const stats = await getMerchantApplicationsStats();
     res.json(stats);
-  } catch (error) {
-    console.error('Failed to get stats for admin:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to get stats for admin.');
     res.status(500).json({ error: 'Failed to retrieve stats' });
   }
 });
@@ -526,14 +309,17 @@ app.get('/api/admin/applications/stats', requireAuth, async (_req: Request, res:
 // Admin: Get single application details
 app.get('/api/admin/applications/:id', requireAuth, async (req: Request, res: Response) => {
   try {
-    const id = parseInt(req.params.id, 10);
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: 'Invalid application ID' });
+    }
     const item = await getMerchantApplicationById(id);
     if (!item) {
       return res.status(404).json({ error: 'Application not found' });
     }
     res.json(item);
-  } catch (error) {
-    console.error('Failed to fetch application details:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to fetch application details.');
     res.status(500).json({ error: 'Failed to retrieve application' });
   }
 });
@@ -541,7 +327,10 @@ app.get('/api/admin/applications/:id', requireAuth, async (req: Request, res: Re
 // Admin: Update application status
 app.patch('/api/admin/applications/:id', requireAuth, async (req: Request, res: Response) => {
   try {
-    const id = parseInt(req.params.id, 10);
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: 'Invalid application ID' });
+    }
     const { status, adminNotes } = req.body;
 
     const allowed = ['NEW', 'REVIEWING', 'CONTACTED', 'APPROVED', 'REJECTED'];
@@ -549,15 +338,20 @@ app.patch('/api/admin/applications/:id', requireAuth, async (req: Request, res: 
       return res.status(400).json({ error: 'Invalid status' });
     }
 
-    const updated = await updateMerchantApplicationStatus(id, status, adminNotes);
+    const safeNotes =
+      adminNotes === undefined ? undefined : sanitizeInput(String(adminNotes)).slice(0, 2000);
+    const updated = await updateMerchantApplicationStatus(id, status, safeNotes);
+    if (!updated) {
+      return res.status(404).json({ error: 'Application not found' });
+    }
     res.json(updated);
-  } catch (error) {
-    console.error('Failed to update application status:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to update application status.');
     res.status(500).json({ error: 'Failed to update status' });
   }
 });
 
-// Admin: Export applications to CSV
+// Admin: Export applications to CSV (formula-injection protected)
 app.get('/api/admin/applications-export.csv', requireAuth, async (_req: Request, res: Response) => {
   try {
     const applications = await getMerchantApplications({ limit: 1000 });
@@ -576,27 +370,29 @@ app.get('/api/admin/applications-export.csv', requireAuth, async (_req: Request,
       'Date Submitted',
     ].join(',');
 
-    const rows = applications.map((app) => [
-      app.id,
-      `"${(app.storeName || '').replace(/"/g, '""')}"`,
-      `"${(app.contactPerson || '').replace(/"/g, '""')}"`,
-      `"${app.phone}"`,
-      `"${app.whatsapp || ''}"`,
-      `"${app.wilaya}"`,
-      `"${app.commune}"`,
-      `"${app.businessType}"`,
-      `"${app.productCategory}"`,
-      app.estimatedDailyParcels,
-      app.status,
-      app.createdAt ? app.createdAt.toISOString() : '',
-    ].join(','));
+    const rows = applications.map((item) =>
+      [
+        item.id,
+        csvEscape(item.storeName),
+        csvEscape(item.contactPerson),
+        csvEscape(item.phone),
+        csvEscape(item.whatsapp || ''),
+        csvEscape(item.wilaya),
+        csvEscape(item.commune),
+        csvEscape(item.businessType),
+        csvEscape(item.productCategory),
+        item.estimatedDailyParcels,
+        csvEscape(item.status),
+        csvEscape(item.createdAt ? item.createdAt.toISOString() : ''),
+      ].join(',')
+    );
 
     const csvContent = [header, ...rows].join('\n');
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="drova_merchant_applications.csv"');
     res.send(csvContent);
-  } catch (error) {
-    console.error('Failed to export applications CSV:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to export applications CSV.');
     res.status(500).json({ error: 'CSV export failed' });
   }
 });
@@ -606,8 +402,8 @@ app.get('/api/admin/contacts', requireAuth, async (_req: Request, res: Response)
   try {
     const messages = await getContactSubmissions();
     res.json(messages);
-  } catch (error) {
-    console.error('Failed to fetch contact submissions:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to fetch contact submissions.');
     res.status(500).json({ error: 'Failed to retrieve messages' });
   }
 });
@@ -615,12 +411,22 @@ app.get('/api/admin/contacts', requireAuth, async (_req: Request, res: Response)
 // Admin: Update contact status
 app.patch('/api/admin/contacts/:id', requireAuth, async (req: Request, res: Response) => {
   try {
-    const id = parseInt(req.params.id, 10);
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: 'Invalid contact ID' });
+    }
     const { status } = req.body;
+    const allowedStatuses = ['NEW', 'READ', 'RESPONDED', 'ARCHIVED'];
+    if (typeof status !== 'string' || !allowedStatuses.includes(status)) {
+      return res.status(400).json({ error: 'Invalid contact status' });
+    }
     const updated = await updateContactStatus(id, status);
+    if (!updated) {
+      return res.status(404).json({ error: 'Contact message not found' });
+    }
     res.json(updated);
-  } catch (error) {
-    console.error('Failed to update contact status:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to update contact status.');
     res.status(500).json({ error: 'Failed to update contact status' });
   }
 });
@@ -630,8 +436,8 @@ app.get('/api/admin/settings', requireAuth, async (_req: Request, res: Response)
   try {
     const settings = await getWebsiteSettings();
     res.json(settings);
-  } catch (error) {
-    console.error('Failed to get admin settings:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to get admin settings.');
     res.status(500).json({ error: 'Failed to retrieve settings' });
   }
 });
@@ -658,8 +464,8 @@ app.patch('/api/admin/settings', requireAuth, async (req: Request, res: Response
     }
     const updated = await updateWebsiteSetting(key, value.trim());
     res.json(updated);
-  } catch (error) {
-    console.error('Failed to update setting:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to update setting.');
     res.status(500).json({ error: 'Failed to update setting' });
   }
 });
@@ -704,8 +510,8 @@ app.put('/api/admin/settings/bulk', requireAuth, async (req: Request, res: Respo
     await updateWebsiteSettingsBulk(entries);
     const updatedSettings = await getWebsiteSettings();
     res.json({ success: true, settings: updatedSettings });
-  } catch (error) {
-    console.error('Failed to bulk update settings:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to bulk update settings.');
     res.status(500).json({ error: 'Failed to save settings' });
   }
 });
@@ -780,8 +586,8 @@ app.put('/api/admin/agencies', requireAuth, async (req: Request, res: Response) 
 
     const saved = await saveAgencies(validated);
     res.json({ success: true, agencies: saved });
-  } catch (error) {
-    console.error('Failed to update agencies:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to update agencies.');
     res.status(500).json({ error: 'Failed to save agencies' });
   }
 });
@@ -795,8 +601,8 @@ app.put('/api/admin/tariffs', requireAuth, async (req: Request, res: Response) =
     }
     const saved = await saveTariffs(raw);
     res.json({ success: true, tariffs: saved });
-  } catch (error) {
-    console.error('Failed to update tariffs:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to update tariffs.');
     res.status(500).json({ error: 'Failed to save tariffs' });
   }
 });
@@ -827,8 +633,8 @@ app.patch('/api/admin/coverage/:code', requireAuth, async (req: Request, res: Re
 
     const updated = await updateCoverageWilayaStatus(code, status, parsedAgencies, parsedHome, parsedDesk);
     res.json(updated);
-  } catch (error) {
-    console.error('Failed to update coverage wilaya:', error instanceof Error ? error.message : 'Unknown error');
+  } catch {
+    console.error('Failed to update coverage wilaya.');
     res.status(500).json({ error: 'Failed to update coverage' });
   }
 });
@@ -842,10 +648,10 @@ app.all('/api/*', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'API endpoint not found' });
 });
 
-app.use((err: Error & { status?: number }, req: Request, res: Response, next: (err?: unknown) => void) => {
+app.use((err: Error & { status?: number }, req: Request, res: Response, next: NextFunction) => {
   if (req.path.startsWith('/api/')) {
     const status = typeof err.status === 'number' ? err.status : 500;
-    console.error('API middleware error:', status, err.message);
+    console.error('API middleware error:', status);
     return res.status(status).json({
       error: status === 400 ? 'Requête invalide.' : 'Une erreur technique est survenue.',
     });
@@ -883,7 +689,7 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Server startup failed:', err);
+startServer().catch(() => {
+  console.error('Server startup failed.');
   process.exit(1);
 });

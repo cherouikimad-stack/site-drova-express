@@ -1,19 +1,25 @@
 import { db } from './index.ts';
 import { users } from './schema.ts';
 import { eq } from 'drizzle-orm';
+import { isAllowedAdminEmail } from '../middleware/auth.ts';
 
 export async function getOrCreateUser(uid: string, email: string) {
   try {
-    const result = await db.insert(users)
+    const normalizedEmail = email.trim().toLowerCase();
+    const role = isAllowedAdminEmail(normalizedEmail) ? 'admin' : 'user';
+
+    const result = await db
+      .insert(users)
       .values({
         uid,
-        email,
-        role: 'admin',
+        email: normalizedEmail,
+        role,
       })
       .onConflictDoUpdate({
         target: users.uid,
         set: {
-          email,
+          email: normalizedEmail,
+          role,
         },
       })
       .returning();
