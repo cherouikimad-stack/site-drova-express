@@ -74,8 +74,12 @@ interface AdminDashboardProps {
   onNavigate: (path: string) => void;
 }
 
-export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) => {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+const ALLOWED_ADMIN_EMAIL = 'catalonaimad05@gmail.com';
+
+const isAllowedAdmin = (email: string | null | undefined): boolean => {
+  return email?.trim().toLowerCase() === ALLOWED_ADMIN_EMAIL;
+};
+const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
