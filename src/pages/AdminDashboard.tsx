@@ -176,53 +176,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [savingWilayaCode, setSavingWilayaCode] = useState<string | null>(null);
 
   // Monitor Firebase Auth state
-  
-// Monitor Firebase Auth state
-useEffect(() => {
-  let active = true;
+  useEffect(() => {
+    let active = true;
 
-  const unsubscribe = onAuthStateChanged(auth, async (user) => {
-    if (!active) return;
-
-    if (user && !isAllowedAdmin(user.email)) {
-      await signOut(auth);
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
 
-      clearSheetsAccessToken();
-      setSheetsAccessToken(null);
-      setCurrentUser(null);
-      setAuthToken(null);
-      setAccessDenied(true);
-      setAuthNotice('هذا الحساب غير مصرح له بالدخول. استعمل حساب الإدارة المعتمد.');
-      setAuthLoading(false);
-      return;
-    }
+      if (user && !isAllowedAdmin(user.email)) {
+        await signOut(auth);
+        if (!active) return;
 
-    setCurrentUser(user);
-    setAccessDenied(false);
-
-    if (user) {
-      try {
-        const token = await user.getIdToken();
-        if (active) setAuthToken(token);
-      } catch {
-        if (active) setAuthToken(null);
+        clearSheetsAccessToken();
+        setSheetsAccessToken(null);
+        setCurrentUser(null);
+        setAuthToken(null);
+        setAccessDenied(true);
+        setAuthNotice('هذا الحساب غير مصرح له بالدخول. استعمل حساب الإدارة المعتمد.');
+        setAuthLoading(false);
+        return;
       }
-    } else {
-      setAuthToken(null);
-      clearSheetsAccessToken();
-      setSheetsAccessToken(null);
-    }
 
-    if (active) setAuthLoading(false);
-  });
+      setCurrentUser(user);
+      setAccessDenied(false);
 
-  return () => {
-    active = false;
-    unsubscribe();
-  };
-}, []);
-
+      if (user) {
+        try {
+          const token = await user.getIdToken();
+          if (active) setAuthToken(token);
         } catch {
           if (active) setAuthToken(null);
         }
