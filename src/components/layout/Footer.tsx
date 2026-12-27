@@ -10,8 +10,17 @@ interface FooterProps {
 }
 
 export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const { settings } = useSiteContent();
+
+  const footerDescription =
+    language === 'ar'
+      ? settings.FOOTER_DESC_AR ||
+        'شركة جزائرية متخصصة في خدمات الشحن السريع واللوجستيك الذكي لمتاجر التجارة الإلكترونية والمؤسسات. حلول دفع عند الاستلام موثوقة وشبكة توزيع وطنية.'
+      : settings.FOOTER_DESC_FR ||
+        (language === 'en'
+          ? 'Algerian express delivery and smart logistics company for e-commerce stores and businesses. Reliable cash on delivery and nationwide distribution.'
+          : 'Société algérienne de livraison express et logistique intelligente pour les e-commerçants et les entreprises. Solutions COD fiables et réseau national.');
 
   const socialLinks = [
     { label: 'Facebook', url: sanitizeHttpUrl(settings.SOCIAL_FACEBOOK) },
@@ -33,7 +42,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
           <div className="lg:col-span-2 space-y-4">
             <BrandLogo size="lg" showTagline={true} variant="auto" />
             <p className="text-sm text-neutral-600 dark:text-neutral-400 max-w-sm leading-relaxed pt-2">
-              شركة جزائرية متخصصة في خدمات الشحن السريع واللوجستيك الذكي لمتاجر التجارة الإلكترونية والمؤسسات. حلول دفع عند الاستلام موثوقة وشبكة توزيع وطنية.
+              {footerDescription}
             </p>
             <div className="pt-2 text-xs font-mono text-neutral-500 flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-[#FF0000]" />

@@ -1,6 +1,6 @@
 import { db } from './index.ts';
 import { coverageWilayas } from './schema.ts';
-import { asc } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { ALGERIA_WILAYAS, WilayaStatus } from '../config/coverage.ts';
 
 export interface CoverageWilayaRecord {
@@ -73,8 +73,12 @@ export async function updateCoverageWilayaStatus(
   }
 
   try {
-    const existingRows = await db.select().from(coverageWilayas).orderBy(asc(coverageWilayas.code));
-    const existing = existingRows.find((r) => r.code === paddedCode);
+    const existingRows = await db
+      .select()
+      .from(coverageWilayas)
+      .where(eq(coverageWilayas.code, paddedCode))
+      .limit(1);
+    const existing = existingRows[0];
 
     const nextAgencies = agenciesCount !== undefined ? agenciesCount : (existing?.agenciesCount ?? baseWilaya.agencies);
     const nextHome = homeDelivery !== undefined ? homeDelivery : (existing?.homeDelivery ?? baseWilaya.homeDelivery);

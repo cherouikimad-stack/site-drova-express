@@ -30,6 +30,8 @@ import {
   updateCoverageWilayaStatus,
 } from './src/db/coverage.ts';
 import { getOrCreateUser } from './src/db/users.ts';
+import { recordAdminAuditLog, getAdminAuditLogs } from './src/db/audit.ts';
+import { createPool, closePool } from './src/db/index.ts';
 import { requireAuth, AuthRequest } from './src/middleware/auth.ts';
 import {
   validateMerchantApplication,
@@ -45,11 +47,54 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = 3000;
+const PORT = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '512kb' }));
+
+// Strict CORS allowlist (never uses wildcard '*' on authenticated endpoints)
+const DEFAULT_CORS_ORIGINS = [
+  'https://www.drovaexpress.com',
+  'https://drovaexpress.com',
+  'https://drova-express.ai.studio',
+  'https://drova-express.web.app',
+  'https://drova-express.firebaseapp.com',
+];
+
+function getAllowedCorsOrigins(): Set<string> {
+  const raw = process.env.CORS_ALLOWED_ORIGINS;
+  const origins = new Set(DEFAULT_CORS_ORIGINS);
+  if (raw && raw.trim()) {
+    for (const item of raw.split(',')) {
+      const cleaned = item.trim().replace(/\/+$/, '');
+      if (cleaned.startsWith('https://') || cleaned.startsWith('http://localhost:')) {
+        origins.add(cleaned);
+      }
+    }
+  }
+  if (process.env.APP_URL) {
+    origins.add(process.env.APP_URL.trim().replace(/\/+$/, ''));
+  }
+  return origins;
+}
+
+const allowedCorsOrigins = getAllowedCorsOrigins();
+
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  const origin = req.headers.origin;
+  if (origin && allowedCorsOrigins.has(origin.replace(/\/+$/, ''))) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Max-Age', '600');
+  }
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
+  next();
+});
 
 // Security response headers (iframe-compatible: intentionally omits X-Frame-Options)
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -122,6 +167,38 @@ function csvEscape(value: unknown): string {
   }
   return `"${str.replace(/"/g, '""')}"`;
 }
+
+function logAdminAction(
+  req: AuthRequest,
+  action: string,
+  targetType: string,
+  summary: string,
+  targetId?: string
+) {
+  if (!req.user?.uid || !req.user?.email) return;
+  void recordAdminAuditLog({
+    adminUid: req.user.uid,
+    adminEmail: req.user.email,
+    action,
+    targetType,
+    targetId,
+    summary,
+    ipAddress: getClientIp(req),
+  });
+}
+
+// ----------------------------------------------------
+// HEALTH CHECK (Cloud Run readiness / uptime monitor)
+// ----------------------------------------------------
+app.get('/api/health', publicReadRateLimiter, async (_req: Request, res: Response) => {
+  try {
+    const pool = createPool();
+    await pool.query('SELECT 1');
+    res.json({ status: 'ok', database: 'connected' });
+  } catch {
+    res.status(503).json({ status: 'degraded', database: 'unavailable' });
+  }
+});
 
 // ----------------------------------------------------
 // PUBLIC WEBSITE DATA & FORM ROUTES
@@ -264,16 +341,29 @@ app.get('/api/admin/me', requireAuth, async (req: AuthRequest, res: Response) =>
     }
 
     const synced = await getOrCreateUser(req.user.uid, req.user.email);
+    const effectiveRole = req.user.admin === true ? 'admin' : synced.role;
     res.json({
       user: {
         uid: synced.uid,
         email: synced.email,
-        role: synced.role,
+        role: effectiveRole,
       },
     });
   } catch {
     console.error('Admin sync error.');
     res.status(500).json({ error: 'Admin session verification failed' });
+  }
+});
+
+// Admin: View persistent audit trail of administrative actions
+app.get('/api/admin/audit-logs', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const rawLimit = req.query.limit ? Number.parseInt(String(req.query.limit), 10) : 100;
+    const logs = await getAdminAuditLogs(Number.isFinite(rawLimit) ? rawLimit : 100);
+    res.json(logs);
+  } catch {
+    console.error('Failed to fetch audit logs.');
+    res.status(500).json({ error: 'Failed to retrieve audit logs' });
   }
 });
 
@@ -325,7 +415,7 @@ app.get('/api/admin/applications/:id', requireAuth, async (req: Request, res: Re
 });
 
 // Admin: Update application status
-app.patch('/api/admin/applications/:id', requireAuth, async (req: Request, res: Response) => {
+app.patch('/api/admin/applications/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const id = parsePositiveIntId(req.params.id);
     if (!id) {
@@ -344,6 +434,13 @@ app.patch('/api/admin/applications/:id', requireAuth, async (req: Request, res: 
     if (!updated) {
       return res.status(404).json({ error: 'Application not found' });
     }
+    logAdminAction(
+      req,
+      'UPDATE_APPLICATION_STATUS',
+      'merchant_application',
+      `Status set to ${status}${safeNotes !== undefined ? ' (notes updated)' : ''}`,
+      String(id)
+    );
     res.json(updated);
   } catch {
     console.error('Failed to update application status.');
@@ -352,7 +449,7 @@ app.patch('/api/admin/applications/:id', requireAuth, async (req: Request, res: 
 });
 
 // Admin: Export applications to CSV (formula-injection protected)
-app.get('/api/admin/applications-export.csv', requireAuth, async (_req: Request, res: Response) => {
+app.get('/api/admin/applications-export.csv', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const applications = await getMerchantApplications({ limit: 1000 });
     const header = [
@@ -388,6 +485,12 @@ app.get('/api/admin/applications-export.csv', requireAuth, async (_req: Request,
     );
 
     const csvContent = [header, ...rows].join('\n');
+    logAdminAction(
+      req,
+      'EXPORT_APPLICATIONS_CSV',
+      'merchant_application',
+      `Exported ${applications.length} merchant applications as CSV`
+    );
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="drova_merchant_applications.csv"');
     res.send(csvContent);
@@ -409,7 +512,7 @@ app.get('/api/admin/contacts', requireAuth, async (_req: Request, res: Response)
 });
 
 // Admin: Update contact status
-app.patch('/api/admin/contacts/:id', requireAuth, async (req: Request, res: Response) => {
+app.patch('/api/admin/contacts/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const id = parsePositiveIntId(req.params.id);
     if (!id) {
@@ -424,6 +527,7 @@ app.patch('/api/admin/contacts/:id', requireAuth, async (req: Request, res: Resp
     if (!updated) {
       return res.status(404).json({ error: 'Contact message not found' });
     }
+    logAdminAction(req, 'UPDATE_CONTACT_STATUS', 'contact_submission', `Status set to ${status}`, String(id));
     res.json(updated);
   } catch {
     console.error('Failed to update contact status.');
@@ -443,7 +547,7 @@ app.get('/api/admin/settings', requireAuth, async (_req: Request, res: Response)
 });
 
 // Admin: Update website setting (single key)
-app.patch('/api/admin/settings', requireAuth, async (req: Request, res: Response) => {
+app.patch('/api/admin/settings', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { key, value } = req.body;
     if (!key || typeof key !== 'string' || key.length > 80 || !/^[A-Z0-9_]+$/.test(key)) {
@@ -463,6 +567,7 @@ app.patch('/api/admin/settings', requireAuth, async (req: Request, res: Response
       return res.status(400).json({ error: `${key} must be a valid http/https URL` });
     }
     const updated = await updateWebsiteSetting(key, value.trim());
+    logAdminAction(req, 'UPDATE_SETTING', 'website_setting', `Updated setting ${key}`, key);
     res.json(updated);
   } catch {
     console.error('Failed to update setting.');
@@ -471,7 +576,7 @@ app.patch('/api/admin/settings', requireAuth, async (req: Request, res: Response
 });
 
 // Admin: Bulk update website settings in one request
-app.put('/api/admin/settings/bulk', requireAuth, async (req: Request, res: Response) => {
+app.put('/api/admin/settings/bulk', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const rawSettings = req.body?.settings;
     if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) {
@@ -509,6 +614,7 @@ app.put('/api/admin/settings/bulk', requireAuth, async (req: Request, res: Respo
 
     await updateWebsiteSettingsBulk(entries);
     const updatedSettings = await getWebsiteSettings();
+    logAdminAction(req, 'UPDATE_SETTINGS_BULK', 'website_setting', `Updated ${entries.length} settings in transaction`);
     res.json({ success: true, settings: updatedSettings });
   } catch {
     console.error('Failed to bulk update settings.');
@@ -517,7 +623,7 @@ app.put('/api/admin/settings/bulk', requireAuth, async (req: Request, res: Respo
 });
 
 // Admin: Replace official agencies & map pins list
-app.put('/api/admin/agencies', requireAuth, async (req: Request, res: Response) => {
+app.put('/api/admin/agencies', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const rawList = req.body?.agencies;
     if (!Array.isArray(rawList)) {
@@ -585,6 +691,7 @@ app.put('/api/admin/agencies', requireAuth, async (req: Request, res: Response) 
     }
 
     const saved = await saveAgencies(validated);
+    logAdminAction(req, 'UPDATE_AGENCIES', 'agency_list', `Saved ${saved.length} official agencies`);
     res.json({ success: true, agencies: saved });
   } catch {
     console.error('Failed to update agencies.');
@@ -593,13 +700,14 @@ app.put('/api/admin/agencies', requireAuth, async (req: Request, res: Response) 
 });
 
 // Admin: Update delivery tariffs matrix
-app.put('/api/admin/tariffs', requireAuth, async (req: Request, res: Response) => {
+app.put('/api/admin/tariffs', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const raw = req.body?.tariffs ?? req.body;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return res.status(400).json({ error: 'Tariffs object required' });
     }
     const saved = await saveTariffs(raw);
+    logAdminAction(req, 'UPDATE_TARIFFS', 'tariffs_matrix', 'Updated delivery tariffs matrix');
     res.json({ success: true, tariffs: saved });
   } catch {
     console.error('Failed to update tariffs.');
@@ -608,7 +716,7 @@ app.put('/api/admin/tariffs', requireAuth, async (req: Request, res: Response) =
 });
 
 // Admin: Update coverage wilaya status and details
-app.patch('/api/admin/coverage/:code', requireAuth, async (req: Request, res: Response) => {
+app.patch('/api/admin/coverage/:code', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const code = String(req.params.code || '').trim().padStart(2, '0');
     const exists = ALGERIA_WILAYAS.some((w) => w.code === code);
@@ -632,6 +740,7 @@ app.patch('/api/admin/coverage/:code', requireAuth, async (req: Request, res: Re
     const parsedDesk = stopDesk === undefined ? undefined : Boolean(stopDesk);
 
     const updated = await updateCoverageWilayaStatus(code, status, parsedAgencies, parsedHome, parsedDesk);
+    logAdminAction(req, 'UPDATE_COVERAGE', 'coverage_wilaya', `Wilaya ${code} set to ${status}`, code);
     res.json(updated);
   } catch {
     console.error('Failed to update coverage wilaya.');
@@ -664,7 +773,11 @@ async function startServer() {
   const fs = await import('fs');
   const server = http.createServer(app);
 
-  const distPath = path.resolve(__dirname, 'dist');
+  const localDistPath = path.resolve(__dirname, 'dist');
+  const cwdDistPath = path.resolve(process.cwd(), 'dist');
+  const distPath = fs.existsSync(path.resolve(localDistPath, 'index.html'))
+    ? localDistPath
+    : cwdDistPath;
   const hasDist = fs.existsSync(path.resolve(distPath, 'index.html'));
 
   if (process.env.NODE_ENV === 'production' && hasDist) {
@@ -683,6 +796,33 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   }
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, shutting down gracefully...`);
+
+    const forceExitTimer = setTimeout(() => {
+      console.error('Forced shutdown after timeout.');
+      process.exit(1);
+    }, 10000);
+    forceExitTimer.unref();
+
+    server.close(async () => {
+      try {
+        await closePool();
+        console.log('Database pool closed cleanly.');
+        process.exit(0);
+      } catch {
+        console.error('Error closing database pool.');
+        process.exit(1);
+      }
+    });
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`DROVA Express server running on port ${PORT}`);

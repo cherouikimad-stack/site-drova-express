@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { BrandLogo } from '../components/common/BrandLogo.tsx';
 import {
   auth,
+  googleSignInBasic,
   googleSignInWithSheets,
   getSheetsAccessToken,
   clearSheetsAccessToken,
@@ -35,6 +36,7 @@ import {
   FileSpreadsheet,
   Save,
   Building2,
+  History,
 } from 'lucide-react';
 import { DEFAULT_TARIFFS, TariffZoneConfig } from '../config/tariffs.ts';
 
@@ -70,15 +72,37 @@ interface ContactMessage {
   createdAt: string;
 }
 
+interface AuditLogItem {
+  id: number;
+  adminEmail: string;
+  action: string;
+  targetType: string;
+  targetId?: string | null;
+  summary: string;
+  ipAddress?: string | null;
+  createdAt: string;
+}
+
 interface AdminDashboardProps {
   onNavigate: (path: string) => void;
 }
 
-const ALLOWED_ADMIN_EMAIL = 'catalonaimad05@gmail.com';
-
-const isAllowedAdmin = (email: string | null | undefined): boolean => {
-  return email?.trim().toLowerCase() === ALLOWED_ADMIN_EMAIL;
-};
+function mapFirebaseSignInError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/popup-blocked':
+      return 'La fenêtre pop-up a été bloquée par votre navigateur. Veuillez autoriser les pop-ups et réessayer.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'La connexion Google a été annulée avant sa fin.';
+    case 'auth/unauthorized-domain':
+      return 'Ce domaine n’est pas encore autorisé dans Firebase Authentication (Authorized domains).';
+    case 'auth/network-request-failed':
+      return 'Erreur réseau lors de la connexion Google. Vérifiez votre connexion Internet.';
+    default:
+      return 'Échec de la connexion Google. Veuillez autoriser les pop-ups et réessayer.';
+  }
+}
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -99,11 +123,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     setTariffsLocal,
   } = useSiteContent();
 
-  // Tab navigation: 'applications' | 'contacts' | 'agencies' | 'coverage' | 'tariffs' | 'sheets' | 'settings'
-  type AdminTab = 'applications' | 'contacts' | 'agencies' | 'coverage' | 'tariffs' | 'sheets' | 'settings';
+  type AdminTab = 'applications' | 'contacts' | 'agencies' | 'coverage' | 'tariffs' | 'sheets' | 'settings' | 'audit';
   const [activeTab, setActiveTab] = useState<AdminTab>(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab');
-    const validTabs = new Set(['applications', 'contacts', 'agencies', 'coverage', 'tariffs', 'sheets', 'settings']);
+    const validTabs = new Set(['applications', 'contacts', 'agencies', 'coverage', 'tariffs', 'sheets', 'settings', 'audit']);
     return requestedTab && validTabs.has(requestedTab)
       ? (requestedTab as AdminTab)
       : 'applications';
@@ -152,10 +175,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedApp, setSelectedApp] = useState<ApplicationItem | null>(null);
+  const [adminNotesDraft, setAdminNotesDraft] = useState('');
+  const [savingAppNotes, setSavingAppNotes] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
 
   // Contact messages state
   const [contacts, setContacts] = useState<ContactMessage[]>([]);
+  const [contactStatusFilter, setContactStatusFilter] = useState<'ALL' | 'NEW' | 'READ' | 'RESPONDED' | 'ARCHIVED'>('ALL');
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   // Settings state (all editable public variables)
   const [siteSettings, setSiteSettings] = useState<Record<string, string>>({
@@ -175,26 +202,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const [coverageFeedback, setCoverageFeedback] = useState<string | null>(null);
   const [savingWilayaCode, setSavingWilayaCode] = useState<string | null>(null);
 
-  // Monitor Firebase Auth state
+  // Monitor Firebase Auth state (authorization is strictly enforced server-side via /api/admin/me)
   useEffect(() => {
     let active = true;
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
-
-      if (user && !isAllowedAdmin(user.email)) {
-        await signOut(auth);
-        if (!active) return;
-
-        clearSheetsAccessToken();
-        setSheetsAccessToken(null);
-        setCurrentUser(null);
-        setAuthToken(null);
-        setAccessDenied(true);
-        setAuthNotice('هذا الحساب غير مصرح له بالدخول. استعمل حساب الإدارة المعتمد.');
-        setAuthLoading(false);
-        return;
-      }
 
       setCurrentUser(user);
       setAccessDenied(false);
@@ -221,33 +234,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     };
   }, []);
 
+  useEffect(() => {
+    setAdminNotesDraft(selectedApp?.adminNotes || '');
+  }, [selectedApp]);
+
   const handleSignIn = async () => {
     setAuthNotice(null);
 
     try {
       setAuthLoading(true);
-      const { user, accessToken } = await googleSignInWithSheets();
-
-      if (!isAllowedAdmin(user.email)) {
-        await signOut(auth);
-        clearSheetsAccessToken();
-        setSheetsAccessToken(null);
-        setCurrentUser(null);
-        setAuthToken(null);
-        setAccessDenied(true);
-        setAuthNotice('هذا الحساب غير مصرح له بالدخول. استعمل حساب الإدارة المعتمد.');
-        return;
-      }
-
+      const user = await googleSignInBasic();
       setAccessDenied(false);
-      setSheetsAccessToken(accessToken);
       setCurrentUser(user);
 
-      const idToken = await user.getIdToken();
+      const idToken = await user.getIdToken(true);
       setAuthToken(idToken);
     } catch (err) {
-      console.error('Login error:', err);
-      setAuthNotice('Échec de la connexion Google. Veuillez autoriser les pop-ups et réessayer.');
+      setAuthNotice(mapFirebaseSignInError(err));
     } finally {
       setAuthLoading(false);
     }
@@ -256,18 +259,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
   const handleConnectSheets = async () => {
     try {
       const { user, accessToken } = await googleSignInWithSheets();
-
-      if (!isAllowedAdmin(user.email)) {
-        await signOut(auth);
-        clearSheetsAccessToken();
-        setSheetsAccessToken(null);
-        setCurrentUser(null);
-        setAuthToken(null);
-        setAccessDenied(true);
-        setAuthNotice('هذا الحساب غير مصرح له بالدخول. استعمل حساب الإدارة المعتمد.');
-        return;
-      }
-
       setAccessDenied(false);
       setSheetsAccessToken(accessToken);
       setCurrentUser(user);
@@ -275,8 +266,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       const idToken = await user.getIdToken();
       setAuthToken(idToken);
     } catch (err) {
-      console.error('Google Sheets connection error:', err);
-      setAuthNotice('تعذر ربط Google Sheets. حاول مجدداً.');
+      setAuthNotice(mapFirebaseSignInError(err));
     }
   };
 
@@ -292,6 +282,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     setAuthToken(null);
     await signOut(auth);
     setApplications([]);
+    setContacts([]);
+    setAuditLogs([]);
     setSelectedApp(null);
   };
 
@@ -301,13 +293,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     setLoadingData(true);
     try {
       // 0. Verify admin authorization server-side before loading private records
-      const meRes = await fetch('/api/admin/me', {
-        headers: { Authorization: `Bearer ${authToken}` },
+      let activeToken = authToken;
+      let meRes = await fetch('/api/admin/me', {
+        headers: { Authorization: `Bearer ${activeToken}` },
       });
+      if (meRes.status === 401 && currentUser) {
+        try {
+          const refreshed = await currentUser.getIdToken(true);
+          activeToken = refreshed;
+          setAuthToken(refreshed);
+          meRes = await fetch('/api/admin/me', {
+            headers: { Authorization: `Bearer ${refreshed}` },
+          });
+        } catch {
+          // keep original 401 handling
+        }
+      }
       if (meRes.status === 403) {
         setAccessDenied(true);
         setApplications([]);
         setContacts([]);
+        setAuditLogs([]);
         return;
       }
       if (meRes.status === 401) {
@@ -387,8 +393,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
           setTariffsLocal(tarData);
         }
       }
-    } catch (err) {
-      console.error('Failed to load admin data:', err);
+
+      // 8. Persistent audit logs
+      const auditRes = await fetch('/api/admin/audit-logs?limit=100', {
+        headers: { Authorization: `Bearer ${activeToken}` },
+      });
+      if (auditRes.ok) {
+        const auditData = await auditRes.json();
+        if (Array.isArray(auditData)) {
+          setAuditLogs(auditData);
+        }
+      }
+    } catch {
+      // ignore transient network errors during background refresh
     } finally {
       setLoadingData(false);
     }
@@ -426,8 +443,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
         });
         if (statsRes.ok) setStats(await statsRes.json());
       }
-    } catch (err) {
-      console.error('Failed to update status:', err);
+    } catch {
+      // ignore transient status update failure
+    }
+  };
+
+  const handleSaveAppNotes = async () => {
+    if (!selectedApp) return;
+    setSavingAppNotes(true);
+    try {
+      await handleUpdateStatus(selectedApp.id, selectedApp.status, adminNotesDraft);
+    } finally {
+      setSavingAppNotes(false);
+    }
+  };
+
+  const handleUpdateContactStatus = async (contactId: number, status: 'NEW' | 'READ' | 'RESPONDED' | 'ARCHIVED') => {
+    if (!authToken) return;
+    try {
+      const res = await fetch(`/api/admin/contacts/${contactId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ status }),
+      });
+      if (res.ok) {
+        setContacts((prev) =>
+          prev.map((c) => (c.id === contactId ? { ...c, status } : c))
+        );
+      }
+    } catch {
+      // ignore transient network errors
     }
   };
 
@@ -769,6 +817,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               </button>
 
               <button
+                onClick={() => setActiveTab('audit')}
+                className={`px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === 'audit'
+                    ? 'bg-[#FF0000] text-white'
+                    : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>سجل العمليات ({auditLogs.length})</span>
+              </button>
+
+              <button
                 onClick={fetchData}
                 disabled={loadingData}
                 className="ml-auto p-2 text-neutral-400 hover:text-white rounded-md transition-colors cursor-pointer"
@@ -795,9 +855,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                       />
                     </div>
 
-                    <div className="flex items-center gap-1 bg-[#141414] border border-white/10 rounded-lg p-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-1 bg-[#141414] border border-white/10 rounded-lg p-1 text-xs">
                       <Filter className="w-3.5 h-3.5 text-neutral-400 mx-1.5" />
-                      {['ALL', 'NEW', 'REVIEWING', 'CONTACTED', 'APPROVED'].map((st) => (
+                      {['ALL', 'NEW', 'REVIEWING', 'CONTACTED', 'APPROVED', 'REJECTED'].map((st) => (
                         <button
                           key={st}
                           onClick={() => setStatusFilter(st)}
@@ -968,6 +1028,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                         </div>
                       )}
 
+                      {/* Internal Admin Notes Editor */}
+                      <div className="border-t border-white/10 pt-4 space-y-2">
+                        <label className="text-xs font-mono text-neutral-400 block uppercase">
+                          Notes internes (Administration) :
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={adminNotesDraft}
+                          onChange={(e) => setAdminNotesDraft(e.target.value)}
+                          placeholder="Ajouter une note de suivi interne..."
+                          className="w-full bg-[#0A0A0A] border border-white/15 rounded-lg p-3 text-xs text-white focus:outline-none focus:border-[#FF0000]"
+                        />
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={savingAppNotes}
+                            onClick={handleSaveAppNotes}
+                            className="px-4 py-1.5 bg-white/10 hover:bg-white/15 disabled:opacity-50 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                          >
+                            {savingAppNotes ? 'Enregistrement...' : 'Enregistrer la note'}
+                          </button>
+                        </div>
+                      </div>
+
                       {/* Status Change Strip */}
                       <div className="border-t border-white/10 pt-4 space-y-2">
                         <span className="text-xs font-mono text-neutral-400 block uppercase">Modifier le statut de la demande :</span>
@@ -975,7 +1059,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                           {(['NEW', 'REVIEWING', 'CONTACTED', 'APPROVED', 'REJECTED'] as const).map((st) => (
                             <button
                               key={st}
-                              onClick={() => handleUpdateStatus(selectedApp.id, st)}
+                              onClick={() => handleUpdateStatus(selectedApp.id, st, adminNotesDraft)}
                               className={`px-3 py-1.5 rounded text-xs font-bold transition-colors cursor-pointer ${
                                 selectedApp.status === st
                                   ? 'bg-[#FF0000] text-white shadow'
@@ -996,39 +1080,74 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
             {/* TAB 2: CONTACTS */}
             {activeTab === 'contacts' && (
               <div className="bg-[#141414] border border-white/10 rounded-xl overflow-hidden shadow-xl">
-                <div className="p-4 bg-[#181818] border-b border-white/10 text-xs font-mono text-neutral-400">
-                  MESSAGES DE CONTACT ENREGISTRÉS ({contacts.length})
+                <div className="p-4 bg-[#181818] border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-mono text-neutral-400">
+                    MESSAGES DE CONTACT ENREGISTRÉS ({contacts.length})
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1 bg-[#0E0E0E] border border-white/10 rounded-lg p-1 text-[11px]">
+                    {(['ALL', 'NEW', 'READ', 'RESPONDED', 'ARCHIVED'] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setContactStatusFilter(st)}
+                        className={`px-2.5 py-1 rounded font-semibold cursor-pointer ${
+                          contactStatusFilter === st ? 'bg-[#FF0000] text-white' : 'text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div className="divide-y divide-white/5">
-                  {contacts.length === 0 ? (
+                  {contacts.filter((c) => contactStatusFilter === 'ALL' || c.status === contactStatusFilter).length === 0 ? (
                     <div className="p-8 text-center text-xs text-neutral-500">
                       Aucun message de contact.
                     </div>
                   ) : (
-                    contacts.map((msg) => (
-                      <div key={msg.id} className="p-5 space-y-2 hover:bg-white/5 transition-colors">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-white text-sm">{msg.subject}</span>
-                          <span className="text-[11px] font-mono text-neutral-500">
-                            {new Date(msg.createdAt).toLocaleString()}
-                          </span>
+                    contacts
+                      .filter((c) => contactStatusFilter === 'ALL' || c.status === contactStatusFilter)
+                      .map((msg) => (
+                        <div key={msg.id} className="p-5 space-y-2.5 hover:bg-white/5 transition-colors">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-white text-sm">{msg.subject}</span>
+                            <div className="flex items-center gap-2.5">
+                              <select
+                                value={msg.status}
+                                onChange={(e) =>
+                                  handleUpdateContactStatus(
+                                    msg.id,
+                                    e.target.value as 'NEW' | 'READ' | 'RESPONDED' | 'ARCHIVED'
+                                  )
+                                }
+                                className="bg-[#0A0A0A] border border-white/15 rounded px-2 py-1 text-[10px] font-mono font-bold text-white focus:outline-none focus:border-[#FF0000] cursor-pointer"
+                              >
+                                <option value="NEW">NEW</option>
+                                <option value="READ">READ</option>
+                                <option value="RESPONDED">RESPONDED</option>
+                                <option value="ARCHIVED">ARCHIVED</option>
+                              </select>
+                              <span className="text-[11px] font-mono text-neutral-500">
+                                {new Date(msg.createdAt).toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="text-xs text-neutral-400 flex flex-wrap items-center gap-3">
+                            <span className="text-white">{msg.name}</span>
+                            <span>·</span>
+                            <span className="font-mono" dir="ltr">{msg.phone}</span>
+                            {msg.email && (
+                              <>
+                                <span>·</span>
+                                <span dir="ltr">{msg.email}</span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-xs text-neutral-300 leading-relaxed pt-1 bg-[#0F0F0F] p-3 rounded-lg border border-white/5">
+                            {msg.message}
+                          </p>
                         </div>
-                        <div className="text-xs text-neutral-400 flex items-center gap-3">
-                          <span className="text-white">{msg.name}</span>
-                          <span>·</span>
-                          <span className="font-mono">{msg.phone}</span>
-                          {msg.email && (
-                            <>
-                              <span>·</span>
-                              <span>{msg.email}</span>
-                            </>
-                          )}
-                        </div>
-                        <p className="text-xs text-neutral-300 leading-relaxed pt-1 bg-[#0F0F0F] p-3 rounded-lg border border-white/5">
-                          {msg.message}
-                        </p>
-                      </div>
-                    ))
+                      ))
                   )}
                 </div>
               </div>
@@ -1334,6 +1453,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                         { key: 'ECOTRACK_BASE_URL', label: 'رابط تتبع الطرود (Ecotrack Base URL)', dir: 'ltr' },
                       ],
                     },
+                    {
+                      title: 'تحسين محركات البحث (SEO) والبانر الترويجي والتذييل',
+                      fields: [
+                        { key: 'SEO_TITLE', label: 'عنوان الموقع لمحركات البحث (SEO Title)', dir: 'auto' },
+                        { key: 'SEO_DESCRIPTION', label: 'وصف الموقع (Meta Description)', dir: 'auto' },
+                        { key: 'FOOTER_DESC_AR', label: 'وصف الشركة في التذييل (عربي)', dir: 'rtl' },
+                        { key: 'FOOTER_DESC_FR', label: 'Description pied de page (Français)', dir: 'ltr' },
+                        { key: 'PROMO_BANNER_ENABLED', label: 'تفعيل الشريط الترويجي (true / false)', dir: 'ltr' },
+                        { key: 'PROMO_BANNER_TEXT_AR', label: 'نص الشريط الترويجي (عربي)', dir: 'rtl' },
+                        { key: 'PROMO_BANNER_TEXT_FR', label: 'Texte bannière promo (Français)', dir: 'ltr' },
+                      ],
+                    },
                   ] as const
                 ).map((group) => (
                   <div key={group.title} className="bg-[#181818] border border-white/5 rounded-xl p-5 space-y-4">
@@ -1633,6 +1764,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                 onAuthExpired={handleSheetsAuthExpired}
                 onSaveSetting={handleSaveSetting}
               />
+            )}
+
+            {/* TAB: AUDIT LOGS */}
+            {activeTab === 'audit' && (
+              <div className="bg-[#141414] border border-white/10 rounded-xl overflow-hidden shadow-xl">
+                <div className="p-4 bg-[#181818] border-b border-white/10 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-mono text-neutral-300">
+                    <History className="w-4 h-4 text-[#FF0000]" />
+                    <span>JOURNAL D&apos;AUDIT ADMINISTRATEUR ({auditLogs.length})</span>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#161616] border-b border-white/10 text-neutral-400 font-mono text-[11px] uppercase">
+                      <tr>
+                        <th className="py-3 px-4">Date</th>
+                        <th className="py-3 px-4">Administrateur</th>
+                        <th className="py-3 px-4">Action</th>
+                        <th className="py-3 px-4">Cible</th>
+                        <th className="py-3 px-4">Détails</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {auditLogs.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-center text-neutral-500">
+                            Aucune opération enregistrée pour le moment.
+                          </td>
+                        </tr>
+                      ) : (
+                        auditLogs.map((log) => (
+                          <tr key={log.id} className="hover:bg-white/5">
+                            <td className="py-3 px-4 font-mono text-[11px] text-neutral-400 whitespace-nowrap">
+                              {new Date(log.createdAt).toLocaleString()}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-neutral-300">{log.adminEmail}</td>
+                            <td className="py-3 px-4 font-mono text-[11px] font-bold text-[#FF0000]">
+                              {log.action}
+                            </td>
+                            <td className="py-3 px-4 text-neutral-300 font-mono text-[11px]">
+                              {log.targetType}
+                              {log.targetId ? ` #${log.targetId}` : ''}
+                            </td>
+                            <td className="py-3 px-4 text-neutral-300">{log.summary}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             )}
           </div>
         )}

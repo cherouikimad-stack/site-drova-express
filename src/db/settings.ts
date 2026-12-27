@@ -38,6 +38,13 @@ export const DEFAULT_WEBSITE_SETTINGS: Record<string, string> = {
   SOCIAL_LINKEDIN: 'https://linkedin.com/company/drovaexpress',
   SOCIAL_TIKTOK: 'https://tiktok.com/@drovaexpress',
   ECOTRACK_BASE_URL: 'https://suivi.ecotrack.dz/fr/track/497/',
+  SEO_TITLE: 'DROVA Express – Nothing is far away | شركة توصيل الطرود واللوجستيك في الجزائر',
+  SEO_DESCRIPTION: 'حلول التوصيل السريع واللوجستيك الذكي للتجارة الإلكترونية والشركات عبر كافة ولايات الجزائر. الدفع عند الاستلام COD، تتبع فوري للطرود، وشبكة وكالات موثوقة. لا شيء بعيد.',
+  FOOTER_DESC_AR: 'شركة جزائرية متخصصة في خدمات الشحن السريع واللوجستيك الذكي لمتاجر التجارة الإلكترونية والمؤسسات. حلول دفع عند الاستلام موثوقة وشبكة توزيع وطنية.',
+  FOOTER_DESC_FR: 'Société algérienne spécialisée dans la livraison express et la logistique intelligente pour le e-commerce et les entreprises.',
+  PROMO_BANNER_ENABLED: 'false',
+  PROMO_BANNER_TEXT_AR: '',
+  PROMO_BANNER_TEXT_FR: '',
 };
 
 let hasLoggedSettingsFallback = false;
@@ -88,12 +95,33 @@ export async function updateWebsiteSetting(key: string, value: string, descripti
 }
 
 export async function updateWebsiteSettingsBulk(entries: Array<{ key: string; value: string }>) {
-  const results = [];
-  for (const entry of entries) {
-    const updated = await updateWebsiteSetting(entry.key, entry.value);
-    results.push(updated);
+  try {
+    return await db.transaction(async (tx) => {
+      const results = [];
+      for (const entry of entries) {
+        const updated = await tx
+          .insert(websiteSettings)
+          .values({
+            key: entry.key,
+            value: entry.value,
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: websiteSettings.key,
+            set: {
+              value: entry.value,
+              updatedAt: new Date(),
+            },
+          })
+          .returning();
+        results.push(updated[0]);
+      }
+      return results;
+    });
+  } catch (error) {
+    console.error('Database bulk settings transaction failed.');
+    throw new Error('Database bulk settings update failed', { cause: error });
   }
-  return results;
 }
 
 export async function getAgencies(): Promise<AgencyMarker[]> {

@@ -10,7 +10,13 @@ export const SHEETS_SCOPES = [
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 
+// Minimal provider for admin login (no Drive/Sheets permissions requested up front)
+export const basicGoogleAuthProvider = new GoogleAuthProvider();
+basicGoogleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Extended provider used ONLY when admin explicitly connects Google Sheets
 export const googleAuthProvider = new GoogleAuthProvider();
+googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 for (const scope of SHEETS_SCOPES) {
   googleAuthProvider.addScope(scope);
 }
@@ -33,6 +39,16 @@ export function clearSheetsAccessToken(): void {
   cachedSheetsAccessToken = null;
 }
 
+export async function googleSignInBasic(): Promise<User> {
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, basicGoogleAuthProvider);
+    return result.user;
+  } finally {
+    isSigningIn = false;
+  }
+}
+
 export async function googleSignInWithSheets(): Promise<{ user: User; accessToken: string | null }> {
   try {
     isSigningIn = true;
@@ -45,3 +61,4 @@ export async function googleSignInWithSheets(): Promise<{ user: User; accessToke
     isSigningIn = false;
   }
 }
+

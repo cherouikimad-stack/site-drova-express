@@ -66,3 +66,17 @@ export const coverageWilayas = pgTable('coverage_wilayas', {
   stopDesk: boolean('stop_desk').default(true),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
+
+// Persistent audit trail for administrative mutations & exports
+export const adminAuditLogs = pgTable('admin_audit_logs', {
+  id: serial('id').primaryKey(),
+  adminUid: text('admin_uid').notNull(),
+  adminEmail: text('admin_email').notNull(),
+  action: text('action').notNull(),
+  targetType: text('target_type').notNull(),
+  targetId: text('target_id'),
+  summary: text('summary').notNull(),
+  ipAddress: text('ip_address'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+

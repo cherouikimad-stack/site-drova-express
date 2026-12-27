@@ -31,6 +31,13 @@ export const DEFAULT_PUBLIC_SETTINGS: Record<string, string> = {
   SOCIAL_LINKEDIN: 'https://linkedin.com/company/drovaexpress',
   SOCIAL_TIKTOK: 'https://tiktok.com/@drovaexpress',
   ECOTRACK_BASE_URL: 'https://suivi.ecotrack.dz/fr/track/497/',
+  SEO_TITLE: 'DROVA Express – Nothing is far away | شركة توصيل الطرود واللوجستيك في الجزائر',
+  SEO_DESCRIPTION: 'حلول التوصيل السريع واللوجستيك الذكي للتجارة الإلكترونية والشركات عبر كافة ولايات الجزائر. الدفع عند الاستلام COD، تتبع فوري للطرود، وشبكة وكالات موثوقة. لا شيء بعيد.',
+  FOOTER_DESC_AR: 'شركة جزائرية متخصصة في خدمات الشحن السريع واللوجستيك الذكي لمتاجر التجارة الإلكترونية والمؤسسات. حلول دفع عند الاستلام موثوقة وشبكة توزيع وطنية.',
+  FOOTER_DESC_FR: 'Société algérienne spécialisée dans la livraison express et la logistique intelligente pour le e-commerce et les entreprises.',
+  PROMO_BANNER_ENABLED: 'false',
+  PROMO_BANNER_TEXT_AR: '',
+  PROMO_BANNER_TEXT_FR: '',
 };
 
 interface CoverageRow {
@@ -148,6 +155,19 @@ export const SiteContentProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     refreshSiteContent();
   }, [refreshSiteContent]);
+
+  // Apply admin-configured SEO title & meta description live
+  useEffect(() => {
+    if (settings.SEO_TITLE && settings.SEO_TITLE.trim()) {
+      document.title = settings.SEO_TITLE.trim();
+    }
+    if (settings.SEO_DESCRIPTION && settings.SEO_DESCRIPTION.trim()) {
+      const metaDesc = document.querySelector('meta[name="description"]');
+      if (metaDesc) {
+        metaDesc.setAttribute('content', settings.SEO_DESCRIPTION.trim());
+      }
+    }
+  }, [settings.SEO_TITLE, settings.SEO_DESCRIPTION]);
 
   const updateSettingsLocal = useCallback((patch: Record<string, string>) => {
     setSettings((prev) => ({ ...prev, ...patch }));

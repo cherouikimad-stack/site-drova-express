@@ -28,6 +28,14 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
+export const closePool = async (): Promise<void> => {
+  if (global._postgresPool) {
+    const poolToClose = global._postgresPool;
+    global._postgresPool = undefined;
+    await poolToClose.end();
+  }
+};
+
 const TRANSIENT_PG_CODES = new Set([
   '57P01', // admin_shutdown
   '57P02', // crash_shutdown

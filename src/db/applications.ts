@@ -1,6 +1,6 @@
 import { db, withDbRetry } from './index.ts';
 import { merchantApplications } from './schema.ts';
-import { eq, desc, sql, ilike, or } from 'drizzle-orm';
+import { eq, desc, sql, ilike, or, and, SQL } from 'drizzle-orm';
 
 export interface NewMerchantApplication {
   storeName: string;
@@ -62,25 +62,31 @@ export async function getMerchantApplications(params: {
     const limit = params.limit ?? 50;
     const offset = params.offset ?? 0;
 
-    let query = db.select().from(merchantApplications).$dynamic();
+    const conditions: SQL[] = [];
 
     if (params.status && params.status !== 'ALL') {
-      query = query.where(eq(merchantApplications.status, params.status));
+      conditions.push(eq(merchantApplications.status, params.status));
     }
 
     if (params.search) {
       const searchPattern = `%${params.search}%`;
-      query = query.where(
-        or(
-          ilike(merchantApplications.storeName, searchPattern),
-          ilike(merchantApplications.contactPerson, searchPattern),
-          ilike(merchantApplications.phone, searchPattern),
-          ilike(merchantApplications.wilaya, searchPattern)
-        )
+      const searchCond = or(
+        ilike(merchantApplications.storeName, searchPattern),
+        ilike(merchantApplications.contactPerson, searchPattern),
+        ilike(merchantApplications.phone, searchPattern),
+        ilike(merchantApplications.wilaya, searchPattern)
       );
+      if (searchCond) {
+        conditions.push(searchCond);
+      }
     }
 
-    return await withDbRetry(() => query.orderBy(desc(merchantApplications.createdAt)).limit(limit).offset(offset));
+    const baseQuery = db.select().from(merchantApplications);
+    const filteredQuery = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery;
+
+    return await withDbRetry(() =>
+      filteredQuery.orderBy(desc(merchantApplications.createdAt)).limit(limit).offset(offset)
+    );
   } catch (error) {
     console.error('Database query failed for merchant applications.');
     throw new Error('Database query failed for merchant applications', { cause: error });

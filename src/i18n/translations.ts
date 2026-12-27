@@ -9,7 +9,6 @@ export interface Translations {
     tracking: string;
     about: string;
     contact: string;
-    developers: string;
     becomePartner: string;
     adminPortal: string;
   };
@@ -194,7 +193,6 @@ export const translations: Record<Language, Translations> = {
       tracking: 'تتبع الشحنة',
       about: 'عن دروفا',
       contact: 'اتصل بنا',
-      developers: 'المطورين و الـ API',
       becomePartner: 'انضم كشريك',
       adminPortal: 'بوابة الإدارة',
     },
@@ -377,7 +375,6 @@ export const translations: Record<Language, Translations> = {
       tracking: 'Suivi Colis',
       about: 'À propos',
       contact: 'Contact',
-      developers: 'API & Développeurs',
       becomePartner: 'Devenir Partenaire',
       adminPortal: 'Portail Admin',
     },
@@ -560,7 +557,6 @@ export const translations: Record<Language, Translations> = {
       tracking: 'Tracking',
       about: 'About',
       contact: 'Contact',
-      developers: 'API & Developers',
       becomePartner: 'Become a Partner',
       adminPortal: 'Admin Portal',
     },
