@@ -109,6 +109,23 @@ export const SiteContentProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [tariffs, setTariffs] = useState<TariffZoneConfig>(DEFAULT_TARIFFS);
   const [isLoaded, setIsLoaded] = useState(false);
 
+  const notifyOtherTabs = useCallback(() => {
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const channel = new BroadcastChannel('drova_site_content_sync');
+        channel.postMessage({ type: 'refresh', ts: Date.now() });
+        channel.close();
+      }
+    } catch {
+      // BroadcastChannel unsupported
+    }
+    try {
+      localStorage.setItem('drova_site_content_updated_at', String(Date.now()));
+    } catch {
+      // storage blocked
+    }
+  }, []);
+
   const refreshSiteContent = useCallback(async () => {
     try {
       const [settingsRes, agenciesRes, coverageRes, tariffsRes] = await Promise.all([
@@ -154,6 +171,43 @@ export const SiteContentProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   useEffect(() => {
     refreshSiteContent();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSiteContent();
+      }
+    };
+    const handleFocus = () => {
+      void refreshSiteContent();
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === 'drova_site_content_updated_at') {
+        void refreshSiteContent();
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('storage', handleStorage);
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel('drova_site_content_sync');
+        channel.onmessage = () => {
+          void refreshSiteContent();
+        };
+      }
+    } catch {
+      channel = null;
+    }
+
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('storage', handleStorage);
+      channel?.close();
+    };
   }, [refreshSiteContent]);
 
   // Apply admin-configured SEO title & meta description live
@@ -171,19 +225,23 @@ export const SiteContentProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const updateSettingsLocal = useCallback((patch: Record<string, string>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
-  }, []);
+    notifyOtherTabs();
+  }, [notifyOtherTabs]);
 
   const setAgenciesLocal = useCallback((list: AgencyMarker[]) => {
     setAgencies(normalizeAgencyList(list));
-  }, []);
+    notifyOtherTabs();
+  }, [notifyOtherTabs]);
 
   const setWilayasLocal = useCallback((list: WilayaData[]) => {
     setWilayas(list);
-  }, []);
+    notifyOtherTabs();
+  }, [notifyOtherTabs]);
 
   const setTariffsLocal = useCallback((next: TariffZoneConfig) => {
     setTariffs(next);
-  }, []);
+    notifyOtherTabs();
+  }, [notifyOtherTabs]);
 
   return (
     <SiteContentContext.Provider
