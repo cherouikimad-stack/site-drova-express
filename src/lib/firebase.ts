@@ -1,5 +1,14 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, User } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  sendEmailVerification,
+  onAuthStateChanged,
+  User,
+} from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const SHEETS_SCOPES = [
@@ -60,5 +69,23 @@ export async function googleSignInWithSheets(): Promise<{ user: User; accessToke
   } finally {
     isSigningIn = false;
   }
+}
+
+export async function emailPasswordSignIn(email: string, password: string): Promise<User> {
+  try {
+    isSigningIn = true;
+    const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+    return result.user;
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export async function sendAdminPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function sendAdminVerificationEmail(user: User): Promise<void> {
+  await sendEmailVerification(user);
 }
 

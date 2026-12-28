@@ -57,9 +57,10 @@ function AppShell() {
     }
   };
 
+  const normalizedBasePath = (currentPath.split('?')[0] || '/').replace(/\/+$/, '') || '/';
+
   const renderCurrentPage = () => {
-    const basePath = currentPath.split('?')[0];
-    switch (basePath) {
+    switch (normalizedBasePath) {
       case '/':
         return <Home onNavigate={handleNavigate} />;
       case '/services':
@@ -87,7 +88,7 @@ function AppShell() {
     }
   };
 
-  const isAdminView = currentPath.split('?')[0] === '/admin';
+  const isAdminView = normalizedBasePath === '/admin';
   const promoEnabled = settings.PROMO_BANNER_ENABLED === 'true';
   const promoText =
     language === 'ar'

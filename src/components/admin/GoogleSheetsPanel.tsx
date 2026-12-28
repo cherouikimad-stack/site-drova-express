@@ -11,6 +11,9 @@ import {
   X,
   Unlink,
   Search,
+  Copy,
+  Zap,
+  Send,
 } from 'lucide-react';
 import { GoogleSignInButton } from '../common/GoogleSignInButton.tsx';
 import {
@@ -38,6 +41,34 @@ interface GoogleSheetsPanelProps {
   onAuthExpired: () => void;
   onSaveSetting: (key: string, value: string) => Promise<void>;
 }
+
+const APPS_SCRIPT_TEMPLATE = `const SECRET_TOKEN = ''; // اختياري: ضع نفس الرمز السري الموجود في لوحة التحكم
+const APP_HEADERS = ['ID','Nom Boutique','Responsable','Téléphone','WhatsApp','Wilaya','Commune','Activité','Produits','Colis/Jour','Société Actuelle','Facebook','Instagram','Site Web','Notes','Statut','Notes Admin','Date'];
+const CONTACT_HEADERS = ['ID','Nom','Téléphone','Email','Sujet','Message','Statut','Date'];
+
+function getOrInitSheet(ss, name, headers) {
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) sheet = ss.insertSheet(name);
+  if (sheet.getLastRow() === 0) sheet.appendRow(headers);
+  return sheet;
+}
+
+function doPost(e) {
+  const data = JSON.parse(e.postData.contents || '{}');
+  if (SECRET_TOKEN && data.secret !== SECRET_TOKEN) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'unauthorized' })).setMimeType(ContentService.MimeType.JSON);
+  }
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (data.type === 'ping') {
+    return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+  }
+  if (data.type === 'application' && Array.isArray(data.row)) {
+    getOrInitSheet(ss, 'Candidatures', APP_HEADERS).appendRow(data.row);
+  } else if (data.type === 'contact' && Array.isArray(data.row)) {
+    getOrInitSheet(ss, 'Contacts', CONTACT_HEADERS).appendRow(data.row);
+  }
+  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+}`;
 
 export const GoogleSheetsPanel: React.FC<GoogleSheetsPanelProps> = ({
   authToken,
@@ -76,6 +107,102 @@ export const GoogleSheetsPanel: React.FC<GoogleSheetsPanelProps> = ({
     (savedSheetId ? `https://docs.google.com/spreadsheets/d/${savedSheetId}/edit` : '');
   const savedLastSync = siteSettings.GOOGLE_SHEET_LAST_SYNC || '';
   const savedEmbedUrl = extractPublishedEmbedUrl(siteSettings.GOOGLE_SHEET_EMBED_URL || '');
+
+  // Real-time automatic webhook state (saves every new form submission automatically)
+  const savedWebhookUrl = siteSettings.GOOGLE_SHEET_WEBHOOK_URL || '';
+  const savedWebhookSecret = siteSettings.GOOGLE_SHEET_WEBHOOK_SECRET || '';
+  const [webhookUrlInput, setWebhookUrlInput] = useState(savedWebhookUrl);
+  const [webhookSecretInput, setWebhookSecretInput] = useState(savedWebhookSecret);
+  const [webhookBusy, setWebhookBusy] = useState<'save' | 'test' | null>(null);
+  const [webhookFeedback, setWebhookFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [scriptCopied, setScriptCopied] = useState(false);
+
+  useEffect(() => {
+    setWebhookUrlInput(savedWebhookUrl);
+  }, [savedWebhookUrl]);
+
+  useEffect(() => {
+    setWebhookSecretInput(savedWebhookSecret);
+  }, [savedWebhookSecret]);
+
+  const handleSaveWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWebhookFeedback(null);
+    const trimmedUrl = webhookUrlInput.trim();
+    if (trimmedUrl && !/^https:\/\/script\.google\.com\/macros\/s\//i.test(trimmedUrl)) {
+      setWebhookFeedback({
+        type: 'err',
+        text: 'يرجى إدخال رابط Web App صحيح من Google Apps Script (يبدأ بـ https://script.google.com/macros/s/).',
+      });
+      return;
+    }
+    setWebhookBusy('save');
+    try {
+      await onSaveSetting('GOOGLE_SHEET_WEBHOOK_URL', trimmedUrl);
+      await onSaveSetting('GOOGLE_SHEET_WEBHOOK_SECRET', webhookSecretInput.trim());
+      setWebhookFeedback({
+        type: 'ok',
+        text: trimmedUrl
+          ? 'تم حفظ رابط الحفظ التلقائي بنجاح! كل طلب جديد سيُضاف مباشرة إلى جدولك.'
+          : 'تم إيقاف رابط الحفظ التلقائي.',
+      });
+    } catch (err) {
+      setWebhookFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر حفظ رابط الحفظ التلقائي.',
+      });
+    } finally {
+      setWebhookBusy(null);
+    }
+  };
+
+  const handleTestWebhook = async () => {
+    if (!authToken) return;
+    setWebhookFeedback(null);
+    setWebhookBusy('test');
+    try {
+      const res = await fetch('/api/admin/sheets-webhook/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          url: webhookUrlInput.trim() || savedWebhookUrl,
+          secret: webhookSecretInput.trim() || savedWebhookSecret,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setWebhookFeedback({
+          type: 'err',
+          text: data.error || 'فشل الاتصال بـ Google Apps Script. تأكد من نشر السكربت كـ Web App بصلاحية Anyone.',
+        });
+        return;
+      }
+      setWebhookFeedback({
+        type: 'ok',
+        text: 'نجح الاتصال! الحفظ التلقائي الفوري في Google Sheet جاهز ويعمل.',
+      });
+    } catch {
+      setWebhookFeedback({
+        type: 'err',
+        text: 'حدث خطأ أثناء اختبار الرابط.',
+      });
+    } finally {
+      setWebhookBusy(null);
+    }
+  };
+
+  const handleCopyScript = async () => {
+    try {
+      await navigator.clipboard.writeText(APPS_SCRIPT_TEMPLATE);
+      setScriptCopied(true);
+      setTimeout(() => setScriptCopied(false), 2500);
+    } catch {
+      setWebhookFeedback({ type: 'err', text: 'تعذر النسخ التلقائي. انسخ الكود يدوياً.' });
+    }
+  };
 
   const handleConnect = async () => {
     setError(null);
@@ -326,6 +453,111 @@ export const GoogleSheetsPanel: React.FC<GoogleSheetsPanelProps> = ({
           <span>{successMessage}</span>
         </div>
       )}
+
+      {/* Real-time automatic Google Sheets webhook saver (runs 24/7 on server without needing OAuth popup) */}
+      <div className="bg-[#0E0E0E] border border-emerald-500/25 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-bold text-white flex items-center gap-2">
+              <Zap className="w-4 h-4 text-emerald-400" />
+              <span>الحفظ التلقائي الفوري لكل طلب جديد في Google Sheet</span>
+            </h4>
+            <p className="text-xs text-neutral-400 mt-1 leading-relaxed">
+              عند تفعيل هذا الرابط، يُسجّل كل طلب تاجر أو رسالة تواصل تلقائياً في اللحظة نفسها داخل جدول Google Sheet الخاص بك (<span className="font-mono text-neutral-300">Candidatures</span> و <span className="font-mono text-neutral-300">Contacts</span>) دون الحاجة لتسجيل الدخول يدوياً.
+            </p>
+          </div>
+          <span
+            className={`text-[11px] font-mono px-2.5 py-1 rounded-full border self-start sm:self-auto shrink-0 ${
+              savedWebhookUrl
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                : 'bg-neutral-800 border-white/10 text-neutral-400'
+            }`}
+          >
+            {savedWebhookUrl ? 'مفعّل' : 'غير مفعّل'}
+          </span>
+        </div>
+
+        {webhookFeedback && (
+          <div
+            className={`p-3 rounded-xl text-xs border flex items-start gap-2 ${
+              webhookFeedback.type === 'ok'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-red-500/10 border-red-500/30 text-red-200'
+            }`}
+          >
+            {webhookFeedback.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#FF0000]" />
+            )}
+            <span>{webhookFeedback.text}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSaveWebhook} className="space-y-3">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <div className="lg:col-span-2 space-y-1">
+              <label className="block text-[11px] text-neutral-400">
+                رابط Web App من Google Apps Script
+              </label>
+              <input
+                type="url"
+                dir="ltr"
+                value={webhookUrlInput}
+                onChange={(e) => setWebhookUrlInput(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full bg-[#161616] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-neutral-500 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-[11px] text-neutral-400">
+                رمز سري اختياري (Secret)
+              </label>
+              <input
+                type="password"
+                dir="ltr"
+                value={webhookSecretInput}
+                onChange={(e) => setWebhookSecretInput(e.target.value)}
+                placeholder="اختياري للحماية"
+                className="w-full bg-[#161616] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-neutral-500 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="submit"
+              disabled={webhookBusy !== null}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer transition-colors"
+            >
+              {webhookBusy === 'save' ? 'جاري الحفظ...' : 'حفظ رابط الحفظ التلقائي'}
+            </button>
+            <button
+              type="button"
+              onClick={handleTestWebhook}
+              disabled={webhookBusy !== null || (!webhookUrlInput.trim() && !savedWebhookUrl)}
+              className="px-4 py-2 bg-[#1C1C1C] hover:bg-[#252525] disabled:opacity-50 border border-white/10 text-white text-xs font-semibold rounded-xl cursor-pointer flex items-center gap-1.5"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{webhookBusy === 'test' ? 'جاري الاختبار...' : 'اختبار الاتصال'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyScript}
+              className="px-4 py-2 bg-[#1C1C1C] hover:bg-[#252525] border border-white/10 text-neutral-200 text-xs font-semibold rounded-xl cursor-pointer flex items-center gap-1.5"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{scriptCopied ? 'تم نسخ كود Apps Script!' : 'نسخ كود Apps Script'}</span>
+            </button>
+          </div>
+        </form>
+
+        <ol className="text-[11px] text-neutral-400 space-y-1 list-decimal list-inside bg-[#141414] border border-white/5 rounded-xl p-3.5 leading-relaxed">
+          <li>افتح جدول Google Sheet في حسابك، ثم من القائمة اختر <span className="text-neutral-200 font-semibold">Extensions → Apps Script</span>.</li>
+          <li>الصق الكود المنسوخ (اضغط زر «نسخ كود Apps Script» أعلاه) واضغط <span className="text-neutral-200 font-semibold">Deploy → New deployment → Web app</span> واجعل صلاحية الوصول <span className="text-neutral-200 font-semibold">Anyone</span>.</li>
+          <li>انسخ الرابط الناتج الذي ينتهي بـ <span className="font-mono text-neutral-200">/exec</span> والصقه هنا ثم اضغط «حفظ» و«اختبار الاتصال».</li>
+        </ol>
+      </div>
 
       {/* Signed-out from Google Sheets state */}
       {!sheetsAccessToken ? (

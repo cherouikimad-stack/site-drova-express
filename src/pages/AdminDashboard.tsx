@@ -4,6 +4,9 @@ import {
   auth,
   googleSignInBasic,
   googleSignInWithSheets,
+  emailPasswordSignIn,
+  sendAdminPasswordReset,
+  sendAdminVerificationEmail,
   getSheetsAccessToken,
   clearSheetsAccessToken,
 } from '../lib/firebase.ts';
@@ -91,16 +94,26 @@ function mapFirebaseSignInError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
   switch (code) {
     case 'auth/popup-blocked':
-      return 'La fenêtre pop-up a été bloquée par votre navigateur. Veuillez autoriser les pop-ups et réessayer.';
+      return 'تم حظر النافذة المنبثقة من المتصفح. يمكنك تسجيل الدخول مباشرة عبر البريد الإلكتروني وكلمة المرور بالأسفل.';
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
-      return 'La connexion Google a été annulée avant sa fin.';
+      return 'تم إلغاء تسجيل الدخول عبر Google.';
     case 'auth/unauthorized-domain':
-      return 'Ce domaine n’est pas encore autorisé dans Firebase Authentication (Authorized domains).';
+      return 'هذا النطاق غير مضاف بعد في Firebase Authentication (Authorized domains).';
     case 'auth/network-request-failed':
-      return 'Erreur réseau lors de la connexion Google. Vérifiez votre connexion Internet.';
+      return 'خطأ في الشبكة أثناء تسجيل الدخول. تحقق من اتصالك بالإنترنت.';
+    case 'auth/invalid-email':
+      return 'صيغة البريد الإلكتروني غير صحيحة.';
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+      return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+    case 'auth/operation-not-allowed':
+      return 'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل بعد في Firebase Console (Authentication → Sign-in method → Email/Password).';
+    case 'auth/too-many-requests':
+      return 'محاولات دخول كثيرة. يرجى الانتظار قليلاً ثم إعادة المحاولة.';
     default:
-      return 'Échec de la connexion Google. Veuillez autoriser les pop-ups et réessayer.';
+      return 'تعذر تسجيل الدخول. يرجى المحاولة مرة أخرى.';
   }
 }
 
@@ -111,7 +124,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
   const [sheetsAccessToken, setSheetsAccessToken] = useState<string | null>(() => getSheetsAccessToken());
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [authSuccess, setAuthSuccess] = useState<string | null>(null);
   const [accessDenied, setAccessDenied] = useState(false);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [emailSubmitting, setEmailSubmitting] = useState(false);
 
   const {
     agencies: liveAgencies,
@@ -240,6 +257,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
   const handleSignIn = async () => {
     setAuthNotice(null);
+    setAuthSuccess(null);
 
     try {
       setAuthLoading(true);
@@ -253,6 +271,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
       setAuthNotice(mapFirebaseSignInError(err));
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const handleEmailSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthNotice(null);
+    setAuthSuccess(null);
+    if (!loginEmail.trim() || !loginPassword) {
+      setAuthNotice('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
+      return;
+    }
+    try {
+      setEmailSubmitting(true);
+      const user = await emailPasswordSignIn(loginEmail, loginPassword);
+      setAccessDenied(false);
+      setCurrentUser(user);
+      setLoginPassword('');
+      const idToken = await user.getIdToken(true);
+      setAuthToken(idToken);
+    } catch (err) {
+      setAuthNotice(mapFirebaseSignInError(err));
+    } finally {
+      setEmailSubmitting(false);
+    }
+  };
+
+  const handleResetPassword = async () => {
+    setAuthNotice(null);
+    setAuthSuccess(null);
+    if (!loginEmail.trim()) {
+      setAuthNotice('أدخل بريدك الإلكتروني أولاً ثم اضغط على «نسيت كلمة المرور؟».');
+      return;
+    }
+    try {
+      setEmailSubmitting(true);
+      await sendAdminPasswordReset(loginEmail);
+      setAuthSuccess('تم إرسال رابط إنشاء أو إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+    } catch (err) {
+      setAuthNotice(mapFirebaseSignInError(err));
+    } finally {
+      setEmailSubmitting(false);
+    }
+  };
+
+  const handleSendVerification = async () => {
+    if (!currentUser) return;
+    setAuthNotice(null);
+    setAuthSuccess(null);
+    try {
+      await sendAdminVerificationEmail(currentUser);
+      setAuthSuccess('تم إرسال رابط تأكيد البريد الإلكتروني. افتح الرسالة وأكّد بريدك ثم سجّل الدخول مجدداً.');
+    } catch (err) {
+      setAuthNotice(mapFirebaseSignInError(err));
     }
   };
 
@@ -328,7 +399,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
       // 1. Applications stats
       const statsRes = await fetch('/api/admin/applications/stats', {
-        headers: { Authorization: `Bearer ${authToken}` },
+        headers: { Authorization: `Bearer ${activeToken}` },
       });
       if (statsRes.ok) {
         const statsData = await statsRes.json();
@@ -657,28 +728,95 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
 
         {/* Auth Gate */}
         {!currentUser ? (
-          <div className="max-w-md mx-auto my-12 bg-[#141414] border border-white/10 rounded-2xl p-8 sm:p-10 text-center shadow-2xl">
-            <div className="w-14 h-14 bg-red-950/60 border border-red-800 text-[#FF0000] rounded-full flex items-center justify-center mx-auto mb-5">
-              <ShieldCheck className="w-7 h-7" />
+          <div className="max-w-md mx-auto my-12 bg-[#141414] border border-white/10 rounded-2xl p-8 sm:p-10 shadow-2xl">
+            <div className="text-center mb-6">
+              <div className="w-14 h-14 bg-red-950/60 border border-red-800 text-[#FF0000] rounded-full flex items-center justify-center mx-auto mb-4">
+                <ShieldCheck className="w-7 h-7" />
+              </div>
+
+              <h2 className="text-xl font-bold text-white mb-2">
+                دخول لوحة تحكم الإدارة
+              </h2>
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                سجّل الدخول بحساب المدير المعتمد عبر البريد الإلكتروني وكلمة المرور أو عبر Google.
+              </p>
             </div>
 
-            <h2 className="text-xl font-bold text-white mb-2">
-              Accès Réservé aux Administrateurs
-            </h2>
-            <p className="text-xs text-neutral-400 leading-relaxed mb-8">
-              Ce panneau gère exclusivement les candidatures marchands et les messages du site public DROVA Express. Il est totalement indépendant du CRM interne.
-            </p>
-
             {authNotice && (
-              <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 text-red-200 text-xs rounded-lg">
+              <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 text-red-200 text-xs rounded-lg text-center">
                 {authNotice}
               </div>
             )}
 
+            {authSuccess && (
+              <div className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs rounded-lg text-center">
+                {authSuccess}
+              </div>
+            )}
+
+            <form onSubmit={handleEmailSignIn} className="space-y-3.5 text-right" dir="rtl">
+              <div>
+                <label className="block text-xs text-neutral-300 mb-1.5 font-medium">
+                  البريد الإلكتروني
+                </label>
+                <input
+                  type="email"
+                  dir="ltr"
+                  autoComplete="email"
+                  value={loginEmail}
+                  onChange={(e) => setLoginEmail(e.target.value)}
+                  placeholder="name@example.com"
+                  className="w-full bg-[#0C0C0C] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white placeholder-neutral-500 focus:outline-none focus:border-[#FF0000]"
+                  required
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs text-neutral-300 font-medium">
+                    كلمة المرور
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleResetPassword}
+                    disabled={emailSubmitting}
+                    className="text-[11px] text-[#FF0000] hover:underline cursor-pointer"
+                  >
+                    نسيت كلمة المرور؟
+                  </button>
+                </div>
+                <input
+                  type="password"
+                  dir="ltr"
+                  autoComplete="current-password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full bg-[#0C0C0C] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white placeholder-neutral-500 focus:outline-none focus:border-[#FF0000]"
+                  required
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={emailSubmitting || authLoading}
+                className="w-full py-2.5 bg-[#FF0000] hover:bg-[#e00000] disabled:opacity-50 text-white text-sm font-bold rounded-lg transition-colors cursor-pointer"
+              >
+                {emailSubmitting ? 'جاري التحقق...' : 'تسجيل الدخول'}
+              </button>
+            </form>
+
+            <div className="relative my-5">
+              <div className="border-t border-white/10" />
+              <span className="absolute left-1/2 -translate-x-1/2 -top-2.5 bg-[#141414] px-3 text-[11px] text-neutral-500">
+                أو
+              </span>
+            </div>
+
             <div className="space-y-3">
               <GoogleSignInButton
                 onClick={handleSignIn}
-                disabled={authLoading}
+                disabled={authLoading || emailSubmitting}
                 label={authLoading ? 'Connexion en cours...' : 'Sign in with Google'}
                 className="w-full py-3"
               />
@@ -690,18 +828,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               <AlertCircle className="w-7 h-7" />
             </div>
             <h2 className="text-xl font-bold text-white mb-2">
-              Accès non autorisé
+              {currentUser.emailVerified ? 'غير مصرح بالدخول' : 'يرجى تأكيد بريدك الإلكتروني'}
             </h2>
             <p className="text-xs text-neutral-400 leading-relaxed mb-6">
-              Ce compte Google n&apos;est pas autorisé à accéder au panneau d&apos;administration DROVA Express.
+              {currentUser.emailVerified
+                ? 'هذا الحساب غير مصرح له بالوصول إلى لوحة تحكم DROVA Express.'
+                : 'لأسباب أمنية يجب تأكيد البريد الإلكتروني قبل دخول لوحة التحكم.'}
             </p>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="w-full py-2.5 bg-[#FF0000] hover:bg-[#e00000] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
-            >
-              Se déconnecter et changer de compte
-            </button>
+            {authSuccess && (
+              <div className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs rounded-lg">
+                {authSuccess}
+              </div>
+            )}
+            {authNotice && (
+              <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 text-red-200 text-xs rounded-lg">
+                {authNotice}
+              </div>
+            )}
+            <div className="space-y-2.5">
+              {!currentUser.emailVerified && (
+                <button
+                  type="button"
+                  onClick={handleSendVerification}
+                  className="w-full py-2.5 bg-[#1E1E1E] hover:bg-[#2a2a2a] border border-white/15 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                >
+                  إرسال رابط تأكيد البريد الإلكتروني
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="w-full py-2.5 bg-[#FF0000] hover:bg-[#e00000] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
+              >
+                تسجيل الخروج وتغيير الحساب
+              </button>
+            </div>
           </div>
         ) : (
           /* Authenticated Admin Workspace */

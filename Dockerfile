@@ -1,19 +1,19 @@
-# Stage 1: Install full dependencies and build frontend (dist/) + backend (server.js)
-FROM oven/bun:1.2-alpine AS builder
+# Stage 1: Install dependencies without postinstall scripts (prevents esbuild ETXTBSY) and build frontend + backend
+FROM oven/bun:1-alpine AS builder
 WORKDIR /app
 
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
+RUN bun install --frozen-lockfile --ignore-scripts
 
 COPY . .
 RUN bun run build && bun run build:server
 
-# Stage 2: Install production-only runtime dependencies from the same authoritative lockfile
-FROM oven/bun:1.2-alpine AS prod-deps
+# Stage 2: Install production-only runtime dependencies from the same lockfile
+FROM oven/bun:1-alpine AS prod-deps
 WORKDIR /app
 
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile --production
+RUN bun install --frozen-lockfile --production --ignore-scripts
 
 # Stage 3: Minimal non-root Node.js 22 runtime image
 FROM node:22-alpine AS runner

@@ -34,6 +34,17 @@ import { recordAdminAuditLog, getAdminAuditLogs } from './src/db/audit.ts';
 import { createPool, closePool } from './src/db/index.ts';
 import { requireAuth, AuthRequest } from './src/middleware/auth.ts';
 import {
+  sendMerchantApplicationEmail,
+  sendContactSubmissionEmail,
+} from './src/lib/mailer.ts';
+import {
+  appendApplicationToGoogleSheet,
+  appendContactToGoogleSheet,
+  isValidSheetsWebhookUrl,
+  testGoogleSheetWebhook,
+  SHEETS_WEBHOOK_SETTING_KEY,
+} from './src/lib/sheetsWebhook.ts';
+import {
   validateMerchantApplication,
   validateContactSubmission,
   sanitizeInput,
@@ -210,7 +221,13 @@ app.get('/api/settings', publicReadRateLimiter, async (_req: Request, res: Respo
     const settings = await getWebsiteSettings();
     const publicSettings: Record<string, string> = {};
     for (const [k, v] of Object.entries(settings)) {
-      if (!k.startsWith('GOOGLE_SHEET_') && k !== AGENCIES_SETTING_KEY && k !== TARIFFS_SETTING_KEY) {
+      if (
+        !k.startsWith('GOOGLE_SHEET_') &&
+        !k.startsWith('ADMIN_') &&
+        !k.startsWith('SMTP_') &&
+        k !== AGENCIES_SETTING_KEY &&
+        k !== TARIFFS_SETTING_KEY
+      ) {
         publicSettings[k] = v;
       }
     }
@@ -283,6 +300,10 @@ app.post('/api/merchant-applications', formRateLimiter, async (req: Request, res
       privacyAccepted: Boolean(req.body.privacyAccepted),
     });
 
+    // Real-time auto-save to linked Google Sheet & optional email notification (non-blocking)
+    void appendApplicationToGoogleSheet(application);
+    void sendMerchantApplicationEmail(application);
+
     res.status(201).json({
       success: true,
       message: 'Votre demande a été envoyée avec succès.',
@@ -307,13 +328,17 @@ app.post('/api/contact', formRateLimiter, async (req: Request, res: Response) =>
       });
     }
 
-    await createContactSubmission({
+    const submission = await createContactSubmission({
       name: sanitizeInput(req.body.name),
       phone: sanitizeInput(req.body.phone),
       email: req.body.email ? sanitizeInput(req.body.email) : undefined,
       subject: sanitizeInput(req.body.subject),
       message: sanitizeInput(req.body.message),
     });
+
+    // Real-time auto-save to linked Google Sheet & optional email notification (non-blocking)
+    void appendContactToGoogleSheet(submission);
+    void sendContactSubmissionEmail(submission);
 
     res.status(201).json({
       success: true,
@@ -340,7 +365,7 @@ app.get('/api/admin/me', requireAuth, async (req: AuthRequest, res: Response) =>
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
-    const synced = await getOrCreateUser(req.user.uid, req.user.email);
+    const synced = await getOrCreateUser(req.user.uid, req.user.email, req.user.admin === true);
     const effectiveRole = req.user.admin === true ? 'admin' : synced.role;
     res.json({
       user: {
@@ -566,12 +591,43 @@ app.patch('/api/admin/settings', requireAuth, async (req: AuthRequest, res: Resp
     ) {
       return res.status(400).json({ error: `${key} must be a valid http/https URL` });
     }
+    if (
+      key === SHEETS_WEBHOOK_SETTING_KEY &&
+      value.trim() &&
+      !isValidSheetsWebhookUrl(value)
+    ) {
+      return res.status(400).json({
+        error: 'GOOGLE_SHEET_WEBHOOK_URL must be a valid https://script.google.com/macros/s/... URL',
+      });
+    }
     const updated = await updateWebsiteSetting(key, value.trim());
     logAdminAction(req, 'UPDATE_SETTING', 'website_setting', `Updated setting ${key}`, key);
     res.json(updated);
   } catch {
     console.error('Failed to update setting.');
     res.status(500).json({ error: 'Failed to update setting' });
+  }
+});
+
+// Admin: Test real-time Google Sheets Apps Script webhook
+app.post('/api/admin/sheets-webhook/test', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url : undefined;
+    const rawSecret = typeof req.body?.secret === 'string' ? req.body.secret : undefined;
+    const result = await testGoogleSheetWebhook(rawUrl, rawSecret);
+    logAdminAction(
+      req,
+      'TEST_SHEETS_WEBHOOK',
+      'website_setting',
+      result.ok ? 'Google Sheets webhook ping succeeded' : `Webhook ping failed: ${result.message || 'error'}`,
+      SHEETS_WEBHOOK_SETTING_KEY
+    );
+    if (!result.ok) {
+      return res.status(400).json({ ok: false, error: result.message || 'فشل الاتصال بالرابط' });
+    }
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ ok: false, error: 'تعذر اختبار رابط الحفظ التلقائي' });
   }
 });
 
@@ -604,6 +660,11 @@ app.put('/api/admin/settings/bulk', requireAuth, async (req: AuthRequest, res: R
       const trimmed = value.trim();
       if (urlKeys.has(key) && trimmed && !sanitizeHttpUrl(trimmed)) {
         return res.status(400).json({ error: `${key} must be a valid http/https URL` });
+      }
+      if (key === SHEETS_WEBHOOK_SETTING_KEY && trimmed && !isValidSheetsWebhookUrl(trimmed)) {
+        return res.status(400).json({
+          error: 'GOOGLE_SHEET_WEBHOOK_URL must be a valid https://script.google.com/macros/s/... URL',
+        });
       }
       entries.push({ key, value: trimmed });
     }
