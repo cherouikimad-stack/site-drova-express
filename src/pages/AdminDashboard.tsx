@@ -13,6 +13,7 @@ import {
 import { signOut, onAuthStateChanged, User } from 'firebase/auth';
 import { GoogleSheetsPanel } from '../components/admin/GoogleSheetsPanel.tsx';
 import { AgenciesManagerPanel } from '../components/admin/AgenciesManagerPanel.tsx';
+import { AdminsManagerPanel } from '../components/admin/AdminsManagerPanel.tsx';
 import { GoogleSignInButton } from '../components/common/GoogleSignInButton.tsx';
 import { useSiteContent, mergeCoverageWithDefaults, DEFAULT_PUBLIC_SETTINGS } from '../context/SiteContentContext.tsx';
 import { WilayaStatus } from '../config/coverage.ts';
@@ -140,10 +141,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
     setTariffsLocal,
   } = useSiteContent();
 
-  type AdminTab = 'applications' | 'contacts' | 'agencies' | 'coverage' | 'tariffs' | 'sheets' | 'settings' | 'audit';
+  type AdminTab = 'applications' | 'contacts' | 'agencies' | 'coverage' | 'tariffs' | 'sheets' | 'settings' | 'audit' | 'admins';
   const [activeTab, setActiveTab] = useState<AdminTab>(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab');
-    const validTabs = new Set(['applications', 'contacts', 'agencies', 'coverage', 'tariffs', 'sheets', 'settings', 'audit']);
+    const validTabs = new Set(['applications', 'contacts', 'agencies', 'coverage', 'tariffs', 'sheets', 'settings', 'audit', 'admins']);
     return requestedTab && validTabs.has(requestedTab)
       ? (requestedTab as AdminTab)
       : 'applications';
@@ -987,6 +988,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
               >
                 <History className="w-3.5 h-3.5" />
                 <span>سجل العمليات ({auditLogs.length})</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('admins')}
+                className={`px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === 'admins'
+                    ? 'bg-[#FF0000] text-white'
+                    : 'text-neutral-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>إدارة المديرين</span>
               </button>
 
               <button
@@ -1976,6 +1989,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigate }) =>
                   </table>
                 </div>
               </div>
+            )}
+
+            {/* TAB: ADMINS MANAGEMENT */}
+            {activeTab === 'admins' && (
+              <AdminsManagerPanel
+                authToken={authToken}
+                onChanged={fetchData}
+              />
             )}
           </div>
         )}

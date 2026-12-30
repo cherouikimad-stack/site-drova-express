@@ -67,3 +67,87 @@ export async function getUserByUid(uid: string) {
     throw new Error('Database query failed', { cause: error });
   }
 }
+
+export async function listAdminUsers() {
+  try {
+    return await db
+      .select({
+        id: users.id,
+        uid: users.uid,
+        email: users.email,
+        role: users.role,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(eq(users.role, 'admin'))
+      .orderBy(users.id);
+  } catch (error) {
+    console.error('Database query failed for listing admin users.');
+    throw new Error('Database query failed for listing admins', { cause: error });
+  }
+}
+
+export async function upsertAdminUser(uid: string, email: string) {
+  try {
+    const normalizedEmail = email.trim().toLowerCase();
+    const byUid = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
+    const byEmail = await db
+      .select()
+      .from(users)
+      .where(sql`LOWER(${users.email}) = ${normalizedEmail}`);
+
+    const placeholderRow = byEmail.find((row) => row.uid.startsWith('pending_admin_'));
+    if (placeholderRow && byUid.length === 0) {
+      const updated = await db
+        .update(users)
+        .set({ uid, email: normalizedEmail, role: 'admin' })
+        .where(eq(users.id, placeholderRow.id))
+        .returning({
+          id: users.id,
+          uid: users.uid,
+          email: users.email,
+          role: users.role,
+          createdAt: users.createdAt,
+        });
+      return updated[0];
+    }
+
+    const result = await db
+      .insert(users)
+      .values({ uid, email: normalizedEmail, role: 'admin' })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: { email: normalizedEmail, role: 'admin' },
+      })
+      .returning({
+        id: users.id,
+        uid: users.uid,
+        email: users.email,
+        role: users.role,
+        createdAt: users.createdAt,
+      });
+    return result[0];
+  } catch (error) {
+    console.error('Database upsert failed for admin user.');
+    throw new Error('Database upsert failed for admin user', { cause: error });
+  }
+}
+
+export async function deleteAdminUserById(id: number) {
+  try {
+    const deleted = await db
+      .delete(users)
+      .where(eq(users.id, id))
+      .returning({
+        id: users.id,
+        uid: users.uid,
+        email: users.email,
+        role: users.role,
+      });
+    return deleted[0] || null;
+  } catch (error) {
+    console.error('Database delete failed for admin user.');
+    throw new Error('Database delete failed for admin user', { cause: error });
+  }
+}
+

@@ -22,6 +22,10 @@ function getAllowedAdminEmails(): Set<string> {
   );
 }
 
+export function getAllowedAdminEmailsList(): string[] {
+  return Array.from(getAllowedAdminEmails());
+}
+
 export function isAllowedAdminEmail(
   email: string | undefined | null
 ): boolean {

@@ -29,10 +29,21 @@ import {
   getAllCoverageWilayas,
   updateCoverageWilayaStatus,
 } from './src/db/coverage.ts';
-import { getOrCreateUser } from './src/db/users.ts';
+import {
+  getOrCreateUser,
+  listAdminUsers,
+  upsertAdminUser,
+  deleteAdminUserById,
+} from './src/db/users.ts';
 import { recordAdminAuditLog, getAdminAuditLogs } from './src/db/audit.ts';
 import { createPool, closePool } from './src/db/index.ts';
-import { requireAuth, AuthRequest } from './src/middleware/auth.ts';
+import {
+  requireAuth,
+  AuthRequest,
+  getAllowedAdminEmailsList,
+  isAllowedAdminEmail,
+} from './src/middleware/auth.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 import {
   sendMerchantApplicationEmail,
   sendContactSubmissionEmail,
@@ -807,6 +818,196 @@ app.patch('/api/admin/coverage/:code', requireAuth, async (req: AuthRequest, res
   } catch {
     console.error('Failed to update coverage wilaya.');
     res.status(500).json({ error: 'Failed to update coverage' });
+  }
+});
+
+// Admin: List authorized admin accounts (database + env-managed)
+app.get('/api/admin/admins', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const dbAdmins = await listAdminUsers();
+    const envEmails = getAllowedAdminEmailsList();
+    const envSet = new Set(envEmails);
+    const currentEmail = (req.user?.email || '').trim().toLowerCase();
+    const currentUid = req.user?.uid || '';
+
+    const byEmail = new Map<
+      string,
+      {
+        id: number | null;
+        uid: string | null;
+        email: string;
+        role: string;
+        source: 'database' | 'env';
+        protectedByEnv: boolean;
+        isCurrentUser: boolean;
+        createdAt: string | null;
+      }
+    >();
+
+    for (const row of dbAdmins) {
+      const normalized = row.email.trim().toLowerCase();
+      byEmail.set(normalized, {
+        id: row.id,
+        uid: row.uid,
+        email: normalized,
+        role: row.role,
+        source: envSet.has(normalized) ? 'env' : 'database',
+        protectedByEnv: envSet.has(normalized),
+        isCurrentUser: row.uid === currentUid || normalized === currentEmail,
+        createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+      });
+    }
+
+    for (const envEmail of envEmails) {
+      if (!byEmail.has(envEmail)) {
+        byEmail.set(envEmail, {
+          id: null,
+          uid: null,
+          email: envEmail,
+          role: 'admin',
+          source: 'env',
+          protectedByEnv: true,
+          isCurrentUser: envEmail === currentEmail,
+          createdAt: null,
+        });
+      }
+    }
+
+    res.json({ admins: Array.from(byEmail.values()) });
+  } catch {
+    console.error('Failed to list admin accounts.');
+    res.status(500).json({ error: 'تعذر تحميل قائمة المديرين.' });
+  }
+});
+
+// Admin: Create or authorize a new admin account with Email & Password
+app.post('/api/admin/admins', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!rawEmail || rawEmail.length > 200 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      return res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صحيح.' });
+    }
+    if (rawPassword.length < 8 || rawPassword.length > 128) {
+      return res.status(400).json({ error: 'كلمة المرور يجب أن تكون بين 8 و128 حرفاً.' });
+    }
+
+    let uid = '';
+    let createdNewAuthUser = false;
+
+    try {
+      const existing = await adminAuth.getUserByEmail(rawEmail);
+      uid = existing.uid;
+    } catch (lookupErr) {
+      const lookupCode = (lookupErr as { code?: string })?.code || '';
+      if (lookupCode === 'auth/user-not-found') {
+        const created = await adminAuth.createUser({
+          email: rawEmail,
+          password: rawPassword,
+          emailVerified: true,
+        });
+        uid = created.uid;
+        createdNewAuthUser = true;
+      } else {
+        throw lookupErr;
+      }
+    }
+
+    const savedAdmin = await upsertAdminUser(uid, rawEmail);
+    logAdminAction(
+      req,
+      'CREATE_ADMIN',
+      'admin_user',
+      createdNewAuthUser
+        ? `Created and authorized admin ${rawEmail}`
+        : `Authorized existing Firebase account ${rawEmail} as admin`,
+      String(savedAdmin.id)
+    );
+
+    return res.status(createdNewAuthUser ? 201 : 200).json({
+      success: true,
+      createdNewAuthUser,
+      admin: {
+        id: savedAdmin.id,
+        uid: savedAdmin.uid,
+        email: savedAdmin.email,
+        role: savedAdmin.role,
+        createdAt: savedAdmin.createdAt ? savedAdmin.createdAt.toISOString() : null,
+      },
+      message: createdNewAuthUser
+        ? `تم إنشاء وتفعيل حساب المدير (${rawEmail}) بنجاح. يمكنه الدخول الآن بالبريد وكلمة المرور.`
+        : `الحساب (${rawEmail}) موجود مسبقاً في Firebase؛ تمت ترقيته إلى مدير بنجاح (مع الاحتفاظ بكلمة مروره الحالية).`,
+    });
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    console.error('Failed to create admin account.', code ? `code=${code}` : '');
+
+    if (code === 'auth/email-already-exists') {
+      return res.status(409).json({ error: 'هذا البريد الإلكتروني مستخدم مسبقاً.' });
+    }
+    if (code === 'auth/invalid-password') {
+      return res.status(400).json({ error: 'كلمة المرور غير مقبولة من Firebase. استخدم كلمة مرور أقوى.' });
+    }
+    if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
+      return res.status(400).json({
+        error: 'فعّل تسجيل الدخول بالبريد وكلمة المرور في Firebase Console (Authentication → Sign-in method → Email/Password) أولاً.',
+      });
+    }
+    if (code === 'auth/insufficient-permission' || code === 'auth/internal-error') {
+      return res.status(500).json({
+        error: 'الخادم لا يملك صلاحية Firebase Auth Admin بعد (roles/firebaseauth.admin). يرجى منح الصلاحية لحساب خدمة Cloud Run.',
+      });
+    }
+    return res.status(500).json({ error: 'تعذر إنشاء حساب المدير.' });
+  }
+});
+
+// Admin: Remove admin role from a database-managed admin account
+app.delete('/api/admin/admins/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = Number.parseInt(String(req.params.id || ''), 10);
+    if (!Number.isFinite(id) || id <= 0) {
+      return res.status(400).json({ error: 'معرف المدير غير صالح.' });
+    }
+
+    const dbAdmins = await listAdminUsers();
+    const target = dbAdmins.find((row) => row.id === id);
+    if (!target) {
+      return res.status(404).json({ error: 'لم يتم العثور على حساب المدير.' });
+    }
+
+    const targetEmail = target.email.trim().toLowerCase();
+    const currentEmail = (req.user?.email || '').trim().toLowerCase();
+    const currentUid = req.user?.uid || '';
+
+    if (target.uid === currentUid || targetEmail === currentEmail) {
+      return res.status(400).json({ error: 'لا يمكنك حذف صلاحية حسابك الحالي.' });
+    }
+    if (isAllowedAdminEmail(targetEmail)) {
+      return res.status(400).json({
+        error: 'هذا الحساب محمي عبر إعدادات الخادم (DROVA_ADMIN_EMAILS) ولا يمكن حذفه من اللوحة.',
+      });
+    }
+
+    const deleted = await deleteAdminUserById(id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'لم يتم العثور على حساب المدير.' });
+    }
+
+    if (deleted.uid && !deleted.uid.startsWith('pending_admin_')) {
+      try {
+        await adminAuth.revokeRefreshTokens(deleted.uid);
+      } catch {
+        // Non-fatal: DB role removal already blocks future API calls immediately
+      }
+    }
+
+    logAdminAction(req, 'DELETE_ADMIN', 'admin_user', `Removed admin access for ${targetEmail}`, String(id));
+    return res.json({ success: true, deletedId: id, email: targetEmail });
+  } catch {
+    console.error('Failed to remove admin account.');
+    return res.status(500).json({ error: 'تعذر حذف صلاحية المدير.' });
   }
 });
 

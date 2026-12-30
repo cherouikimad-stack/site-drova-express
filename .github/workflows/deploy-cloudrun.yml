@@ -12,8 +12,8 @@ env:
   REGION: europe-west2
   SERVICE_NAME: drova-express-api
   ARTIFACT_REPO: cloud-run-source-deploy
-  CLOUDSQL_INSTANCE: artinnova-studio-87e28:europe-west1:ai-studio-c23b6f69
-  SQL_DB_NAME: cloud_sql_production_database
+  CLOUDSQL_INSTANCE: drova-express:europe-west2:drova-pg
+  SQL_DB_NAME: drova_production
 
 jobs:
   verify_and_deploy:
